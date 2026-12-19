@@ -834,6 +834,7 @@ export class CellSimulation {
 
   // Co-op remote teammates (interpolated smoothly on every frame)
   private coopRole: 'solo' | 'host' | 'client' = 'solo';
+  private syncedHostId: string | null = null;
   private coopPeers: MqttPlayerState[] = [];
   private coopPeerRenderMap = new Map<
     string,
@@ -963,6 +964,9 @@ export class CellSimulation {
 
   public setCoopRole(role: 'solo' | 'host' | 'client'): void {
     this.coopRole = role;
+    if (role !== 'client') {
+      this.syncedHostId = null;
+    }
     if (role === 'solo') {
       this.coopPeers = [];
       this.coopPeerRenderMap.clear();
@@ -1111,6 +1115,20 @@ export class CellSimulation {
     return best;
   }
 
+  /** Picks a spawn anchor among Host and alive connected co-op allies so enemies & food populate around everyone */
+  private pickCoopSpawnAnchor(): { x: number; y: number } {
+    if (this.coopRole !== 'host' || this.coopPeers.length === 0) {
+      return { x: this.player.x, y: this.player.y };
+    }
+    const anchors: Array<{ x: number; y: number }> = [{ x: this.player.x, y: this.player.y }];
+    for (const peer of this.coopPeers) {
+      if (peer.alive) {
+        anchors.push({ x: peer.x, y: peer.y });
+      }
+    }
+    return anchors[Math.floor(Math.random() * anchors.length)];
+  }
+
   private collectSyncedNpcs(): MqttWorldNpcItem[] {
     return this.npcs
       .filter((n) => n.koTimer <= 0 && n.archetype !== 'mate_cell')
@@ -1118,24 +1136,27 @@ export class CellSimulation {
         (a, b) =>
           this.minSqDistToCoopPlayers(a.x, a.y) - this.minSqDistToCoopPlayers(b.x, b.y)
       )
-      .slice(0, 26)
-      .map((n) => ({
-        id: n.id,
-        archetype: n.archetype,
-        x: Math.round(n.x),
-        y: Math.round(n.y),
-        vx: Math.round(n.vx),
-        vy: Math.round(n.vy),
-        angle: Number(n.angle.toFixed(2)),
-        radius: Number(n.radius.toFixed(1)),
-        hp: Math.round(n.hp),
-        maxHp: Math.round(n.maxHp),
-        color: n.morphology.primaryColor,
-        hunterVariant: n.hunterVariant,
-        bossTier: n.bossTier,
-        bossName: n.bossName,
-        bossTitle: n.bossTitle,
-      }));
+      .slice(0, 52)
+      .map((n) => {
+        const item: MqttWorldNpcItem = {
+          id: n.id,
+          archetype: n.archetype,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          vx: Math.round(n.vx),
+          vy: Math.round(n.vy),
+          angle: Number(n.angle.toFixed(2)),
+          radius: Number(n.radius.toFixed(1)),
+          hp: Math.round(n.hp),
+          maxHp: Math.round(n.maxHp),
+          color: n.morphology.primaryColor,
+        };
+        if (n.hunterVariant) item.hunterVariant = n.hunterVariant;
+        if (n.bossTier !== undefined) item.bossTier = n.bossTier;
+        if (n.bossName) item.bossName = n.bossName;
+        if (n.bossTitle) item.bossTitle = n.bossTitle;
+        return item;
+      });
   }
 
   /** Fast lightweight 5 Hz NPC-only snapshot so co-op clients see smooth enemy motion without lag */
@@ -1195,6 +1216,10 @@ export class CellSimulation {
   public applyWorldSnapshot(snapshot: MqttWorldSnapshot): void {
     if (this.coopRole !== 'client') return;
     const nowMs = Date.now();
+    const hostChanged = this.syncedHostId !== snapshot.hostId;
+    if (hostChanged) {
+      this.syncedHostId = snapshot.hostId;
+    }
     if (typeof snapshot.dayTime === 'number' && Number.isFinite(snapshot.dayTime)) {
       this.dayTime = snapshot.dayTime;
     }
@@ -1202,13 +1227,20 @@ export class CellSimulation {
     // Reconcile nutrients by ID only when full world snapshot includes foods
     if (Array.isArray(snapshot.foods)) {
       const existingFoods = new Map<number, NutrientItem>();
-      for (const n of this.nutrients) {
-        existingFoods.set(n.id, n);
+      if (!hostChanged) {
+        for (const n of this.nutrients) {
+          existingFoods.set(n.id, n);
+        }
       }
       const nextFoods: NutrientItem[] = [];
       for (const f of snapshot.foods) {
         const prev = existingFoods.get(f.id);
-        if (prev) {
+        if (
+          prev &&
+          prev.kind === f.kind &&
+          prev.dnaValue === f.dnaValue &&
+          Math.hypot(f.x - prev.x, f.y - prev.y) < 320
+        ) {
           prev.x += (f.x - prev.x) * 0.5;
           prev.y += (f.y - prev.y) * 0.5;
           nextFoods.push(prev);
@@ -1230,13 +1262,13 @@ export class CellSimulation {
       this.nutrients = nextFoods;
     }
 
-    // Reconcile NPCs by ID with smooth dead-reckoning targets
+    // Reconcile NPCs by ID with smooth dead-reckoning targets (cleanly replacing on Host switch or archetype mismatch)
     const existingNpcs = new Map<number, NpcMicrobe>();
     const mateCells: NpcMicrobe[] = [];
     for (const npc of this.npcs) {
       if (npc.archetype === 'mate_cell') {
         mateCells.push(npc);
-      } else {
+      } else if (!hostChanged) {
         existingNpcs.set(npc.id, npc);
       }
     }
@@ -1244,7 +1276,17 @@ export class CellSimulation {
     const syncedNpcs: NpcMicrobe[] = [...mateCells];
     for (const item of snapshot.npcs) {
       const prev = existingNpcs.get(item.id);
-      if (prev) {
+      const canReuse =
+        Boolean(prev) &&
+        prev!.archetype === item.archetype &&
+        (prev!.hunterVariant ?? undefined) === (item.hunterVariant ?? undefined) &&
+        (prev!.bossTier ?? undefined) === (item.bossTier ?? undefined);
+      if (canReuse && prev) {
+        if (Math.hypot(item.x - prev.x, item.y - prev.y) > 480) {
+          prev.x = item.x;
+          prev.y = item.y;
+          prev.angle = item.angle;
+        }
         prev.netTargetX = item.x;
         prev.netTargetY = item.y;
         prev.netTargetAngle = item.angle;
@@ -1257,7 +1299,24 @@ export class CellSimulation {
         syncedNpcs.push(prev);
       } else {
         const archetype = (item.archetype as NpcArchetype) || 'grazer';
-        const morph = createNpcMorphology(archetype);
+        let morph = createNpcMorphology(archetype);
+        if (
+          item.hunterVariant &&
+          (archetype === 'night_stalker' || archetype === 'abyssal_hunter')
+        ) {
+          const loadout = this.buildHunterVariantLoadout(
+            item.hunterVariant as 'fast' | 'spitter' | 'shocker' | 'venom' | 'bruiser',
+            archetype === 'night_stalker'
+          );
+          morph = {
+            ...morph,
+            speciesName: loadout.speciesName,
+            primaryColor: loadout.primaryColor,
+            secondaryColor: loadout.secondaryColor,
+            accentColor: loadout.accentColor,
+            organs: loadout.organs,
+          };
+        }
         if (item.color) morph.primaryColor = item.color;
         const stats = computeCellStats(morph, { sizeTier: this.progress.sizeTier });
         syncedNpcs.push({
@@ -2518,7 +2577,8 @@ export class CellSimulation {
     // ~5x starter radius early on, AND scales up in higher strata so upper layers always have bigger rivals!
     const stratumScaled = Math.min(290, Math.max(MID_GIANT_BASE_RADIUS, this.player.radius * (2.05 + Math.random() * 0.45)));
     const radius = Math.round(stratumScaled * (0.93 + Math.random() * 0.14));
-    const maxHp = Math.round(stats.maxHp * (1.85 + tier * 0.22));
+    // Deep predators ("Глубинный хищник") tuned with leaner HP so hunting & defense feel rewarding
+    const maxHp = Math.round(stats.maxHp * (1.12 + tier * 0.12));
     const unlockDrop = this.pickLockedOrganForStratum([
       'jaws',
       'spike',
@@ -2847,8 +2907,12 @@ export class CellSimulation {
     const stats = computeCellStats(morph, { sizeTier: tier });
     const enemyProfile = getStratumEnemyProfile(tier);
     const radius = Math.max(8, Math.min(250, this.player.radius * sizeFactor));
+    const deepHpMult = archetype === 'abyssal_hunter' ? 0.72 : 1.0;
     const maxHp = Math.round(
-      stats.maxHp * (0.74 + sizeFactor * 0.36) * (0.84 + (tierSpec.difficultyMult - 1) * 0.14)
+      stats.maxHp *
+        (0.74 + sizeFactor * 0.36) *
+        (0.84 + (tierSpec.difficultyMult - 1) * 0.14) *
+        deepHpMult
     );
 
     let preferredDrops: OrganType[] = [];
@@ -3761,18 +3825,18 @@ export class CellSimulation {
         }
       }
 
-      if (this.dashBufferTimer > 0 && p.dashCooldown <= 0 && p.energy >= 18 && this.stats.hasDash) {
+      if (this.dashBufferTimer > 0 && p.dashCooldown <= 0 && p.energy >= 14 && this.stats.hasDash) {
         this.dashBufferTimer = 0;
         p.dashCooldown = p.dashMaxCooldown;
-        p.dashActiveTimer = 0.34;
-        p.energy = Math.max(0, p.energy - 18);
+        p.dashActiveTimer = 0.48;
+        p.energy = Math.max(0, p.energy - 14);
         const dirX = desiredMag > 0.1 ? desiredX : Math.cos(p.angle);
         const dirY = desiredMag > 0.1 ? desiredY : Math.sin(p.angle);
         const tierBoost = 1 + (this.progress.sizeTier - 1) * 0.13;
-        p.vx += dirX * this.stats.dashPower * tierBoost;
-        p.vy += dirY * this.stats.dashPower * tierBoost;
-        p.scaleX = 1.24;
-        p.scaleY = 0.82;
+        p.vx += dirX * this.stats.dashPower * tierBoost * 1.28;
+        p.vy += dirY * this.stats.dashPower * tierBoost * 1.28;
+        p.scaleX = 1.26;
+        p.scaleY = 0.8;
         soundEngine.playDash();
         this.callbacks.onCoopAbility?.('dash', p.x, p.y, p.angle);
 
@@ -3829,7 +3893,8 @@ export class CellSimulation {
     p.vx *= drag;
     p.vy *= drag;
 
-    const maxSpd = this.stats.maxSpeed * (isBoosting ? 1.36 : 1.0) * fatigueSlow;
+    const dashSpeedMult = p.dashActiveTimer > 0 ? 1.88 : isBoosting ? 1.36 : 1.0;
+    const maxSpd = this.stats.maxSpeed * dashSpeedMult * fatigueSlow;
     const curSpd = Math.hypot(p.vx, p.vy);
     if (curSpd > maxSpd) {
       p.vx = (p.vx / curSpd) * maxSpd;
@@ -4690,19 +4755,16 @@ export class CellSimulation {
         continue;
       }
 
-      const dxToP = p.x - npc.x;
-      const dyToP = p.y - npc.y;
-      const distToP = Math.hypot(dxToP, dyToP);
-      const dirToPX = dxToP / Math.max(1, distToP);
-      const dirToPY = dyToP / Math.max(1, distToP);
-
-      // Mate cell logic
+      // Mate cell logic (always seeks local player)
       if (npc.archetype === 'mate_cell') {
+        const mateDx = p.x - npc.x;
+        const mateDy = p.y - npc.y;
+        const mateDist = Math.hypot(mateDx, mateDy);
         const desiredDist = p.radius * 2.2;
-        const moveX = dirToPX;
-        const moveY = dirToPY;
-        const mag = distToP > desiredDist ? 0.72 : 0.2;
-        if (distToP < p.radius + npc.radius * 1.15 && this.mode === 'playing') {
+        const moveX = mateDx / Math.max(1, mateDist);
+        const moveY = mateDy / Math.max(1, mateDist);
+        const mag = mateDist > desiredDist ? 0.72 : 0.2;
+        if (mateDist < p.radius + npc.radius * 1.15 && this.mode === 'playing') {
           this.npcs.splice(i, 1);
           soundEngine.playUnlockChime();
           this.callbacks.onMateReached();
@@ -4721,7 +4783,30 @@ export class CellSimulation {
         continue;
       }
 
-      const isSmallerPrey = canSwallowMicrobeWhole(p.radius, npc.radius, this.stats.diet);
+      // On Host, target the nearest alive co-op player so enemies genuinely pursue whichever friend is closer
+      let targetX = p.x;
+      let targetY = p.y;
+      let targetRadius = p.radius;
+      let targetBestSq = (p.x - npc.x) ** 2 + (p.y - npc.y) ** 2;
+      if (this.coopRole === 'host' && this.coopPeers.length > 0) {
+        for (const peer of this.coopPeers) {
+          if (!peer.alive || peer.inEditor) continue;
+          const sq = (peer.x - npc.x) ** 2 + (peer.y - npc.y) ** 2;
+          if (sq < targetBestSq) {
+            targetBestSq = sq;
+            targetX = peer.x;
+            targetY = peer.y;
+            targetRadius = Math.max(10, peer.size || 18);
+          }
+        }
+      }
+      const dxToP = targetX - npc.x;
+      const dyToP = targetY - npc.y;
+      const distToP = Math.hypot(dxToP, dyToP);
+      const dirToPX = dxToP / Math.max(1, distToP);
+      const dirToPY = dyToP / Math.max(1, distToP);
+
+      const isSmallerPrey = canSwallowMicrobeWhole(targetRadius, npc.radius, this.stats.diet);
       const spitterParams = getSpitterParamsForStratum(this.progress.sizeTier);
       const enemyProfile = getStratumEnemyProfile(this.progress.sizeTier);
       const nightProfile = getNightThreatProfile(this.progress.sizeTier);
@@ -4805,7 +4890,7 @@ export class CellSimulation {
       let moveMag = 0.52;
       let speedMult = enemyProfile.predatorSpeedMult;
 
-      const playerShelterStatus = evaluateStripShelterStatus(p.x, p.y, p.radius, this.shelterStrips);
+      const playerShelterStatus = evaluateStripShelterStatus(targetX, targetY, targetRadius, this.shelterStrips);
       const playerShelter = playerShelterStatus.inShelter;
 
       // Local Predator-Prey Ecosystem (strictly scoped to an active bubble around the player for smooth FPS!)
@@ -5863,16 +5948,17 @@ export class CellSimulation {
     const spawnMax = Math.max(1100, p.radius * 36);
 
     for (let i = this.nutrients.length - 1; i >= 0; i--) {
-      if (Math.hypot(this.nutrients[i].x - p.x, this.nutrients[i].y - p.y) > despawnDist) {
+      if (Math.sqrt(this.minSqDistToCoopPlayers(this.nutrients[i].x, this.nutrients[i].y)) > despawnDist) {
         this.nutrients.splice(i, 1);
       }
     }
     while (this.nutrients.length < 66) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = spawnMin * 0.72 + Math.random() * (spawnMax - spawnMin * 0.72);
       this.spawnNutrient(
-        p.x + Math.cos(a) * d,
-        p.y + Math.sin(a) * d,
+        anchor.x + Math.cos(a) * d,
+        anchor.y + Math.sin(a) * d,
         Math.random() < 0.28 ? 'meat' : 'plant'
       );
     }
@@ -5918,7 +6004,7 @@ export class CellSimulation {
         n.archetype === 'spiked_herbivore' ||
         n.archetype === 'stratum_boss';
       const limitDist = isGiant ? giantDespawnDist : despawnDist * 1.25;
-      if (Math.hypot(n.x - p.x, n.y - p.y) > limitDist) {
+      if (Math.sqrt(this.minSqDistToCoopPlayers(n.x, n.y)) > limitDist) {
         this.npcs.splice(i, 1);
         continue;
       }
@@ -5929,25 +6015,28 @@ export class CellSimulation {
       else if (n.archetype === 'stratum_boss') hasActiveBoss = true;
     }
 
-    // Exact giant ecosystem gradation — all respawn FAR AWAY from the player!
+    // Exact giant ecosystem gradation — all respawn FAR AWAY from players!
     while (titanCount < ECOSYSTEM_GIANT_QUOTAS.megaTitans) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = Math.max(GIANT_SPAWN_MIN_DIST.megaTitan, spawnMin * 2.2) + Math.random() * 520;
-      this.spawnMegaTitan(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+      this.spawnMegaTitan(anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
       titanCount++;
     }
 
     while (midGiantCount < ECOSYSTEM_GIANT_QUOTAS.midGiants) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = Math.max(GIANT_SPAWN_MIN_DIST.midGiant, spawnMin * 1.65) + Math.random() * 480;
-      this.spawnMidGiant(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+      this.spawnMidGiant(anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
       midGiantCount++;
     }
 
     while (spikedHerbCount < ECOSYSTEM_GIANT_QUOTAS.spikedHerbivores) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = Math.max(GIANT_SPAWN_MIN_DIST.spikedHerbivore, spawnMin * 1.55) + Math.random() * 440;
-      this.spawnSpikedHerbivore(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+      this.spawnSpikedHerbivore(anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
       spikedHerbCount++;
     }
 
@@ -5959,25 +6048,34 @@ export class CellSimulation {
       !this.defeatedBossTiers.has(tier) &&
       getStratumBossSpec(tier)
     ) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = Math.max(760, spawnMin * 1.55) + Math.random() * 340;
-      this.spawnStratumBoss(tier, p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+      this.spawnStratumBoss(tier, anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
     }
 
     // Fierce Night Stalker swarm — especially intense from Stage 4+!
     if (this.mode === 'playing' && isNightHunt) {
       while (nightStalkerCount < nightProfile.stalkerQuota) {
+        const anchor = this.pickCoopSpawnAnchor();
         const a = Math.random() * Math.PI * 2;
         const d = Math.max(460, spawnMin * 0.95) + Math.random() * 360;
-        this.spawnNightStalker(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+        this.spawnNightStalker(anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
         nightStalkerCount++;
       }
     }
 
-    while (this.npcs.length < enemyProfile.targetNpcCount) {
+    const coopSpreadBonus =
+      this.coopRole === 'host' &&
+      this.coopPeers.some((peer) => Math.hypot(peer.x - p.x, peer.y - p.y) > 800)
+        ? 6
+        : 0;
+    const effectiveTargetNpcCount = Math.min(46, enemyProfile.targetNpcCount + coopSpreadBonus);
+    while (this.npcs.length < effectiveTargetNpcCount) {
+      const anchor = this.pickCoopSpawnAnchor();
       const a = Math.random() * Math.PI * 2;
       const d = spawnMin + Math.random() * (spawnMax - spawnMin);
-      this.spawnScaledNpc(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d);
+      this.spawnScaledNpc(anchor.x + Math.cos(a) * d, anchor.y + Math.sin(a) * d);
     }
 
     for (let i = this.fossils.length - 1; i >= 0; i--) {
@@ -6040,6 +6138,17 @@ export class CellSimulation {
 
   private emitHudSnapshot(): void {
     const p = this.player;
+    if (typeof document !== 'undefined' && document.body) {
+      const activeNpcs = this.npcs
+        .filter((n) => n.koTimer <= 0 && n.archetype !== 'mate_cell')
+        .sort((a, b) => a.id - b.id);
+      document.body.dataset.coopRole = this.coopRole;
+      document.body.dataset.npcIds = activeNpcs.map((n) => n.id).join(',');
+      document.body.dataset.npcSig = activeNpcs
+        .slice(0, 6)
+        .map((n) => `${n.id}:${n.archetype}:${Math.round(n.x / 40)}:${Math.round(n.y / 40)}`)
+        .join('|');
+    }
     const tierSpec = getSizeTierForBiomass(this.progress.biomass);
     const radarRange = Math.max(this.stats.radarRange, p.radius * 18);
     const radarBlips: HudTelemetrySnapshot['radarBlips'] = [];

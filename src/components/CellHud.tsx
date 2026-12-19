@@ -55,8 +55,8 @@ const DIET_TEXT = {
 };
 
 const FOCUS_TITLES: Record<HudFocusLevel, string> = {
-  0: 'Режим фокуса [H]: скрыть второстепенные панели (1/3)',
-  1: 'Режим фокуса 1/3 [H]: скрыть основные панели (2/3)',
+  0: 'Режим фокуса [H]: скрыть эпоху, карту, кооп, редактор, сердечко и скорость (1/3)',
+  1: 'Режим фокуса 1/3 [H]: оставить только полоску HP/ДНК (2/3)',
   2: 'Режим фокуса 2/3 [H]: скрыть весь интерфейс (3/3)',
   3: 'Режим фокуса 3/3 [H]: вернуть полный интерфейс',
 };
@@ -420,16 +420,17 @@ export const CellHud: React.FC<CellHudProps> = ({
           )}
         </div>
 
-        {/* Top-Right Compact Utility Controls — sized to never clip in Co-op on 1280px & smaller screens */}
+        {/* Top-Right Compact Utility Controls — super-small Co-op badge & exact 3-step Focus hiding */}
         <div
           data-testid="hud-top-right"
           className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0"
         >
-          {focusLevel < 2 && (
+          {focusLevel === 0 && (
             <>
               <button
                 type="button"
                 tabIndex={-1}
+                data-testid="hud-editor-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenEditor();
@@ -455,36 +456,37 @@ export const CellHud: React.FC<CellHudProps> = ({
                 }}
                 aria-label="Кооператив MQTT"
                 title={
-                  coopActive
-                    ? `Комната #${coop.roomCode} · ${coop.brokerName} · ${coop.isHost ? 'Хост' : 'Клиент'}`
+                  coopActive && coop.roomCode
+                    ? `Кооператив #${coop.roomCode} · ${coop.playerCount}/${coop.maxPlayers}${
+                        coop.pingMs !== null ? ` · ${coop.pingMs} мс` : ''
+                      } · ${coop.brokerName} (${coop.isHost ? 'Хост' : 'Клиент'})`
                     : 'Кооператив (MQTT)'
                 }
-                className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                  coopConnected
-                    ? 'border-[#5de0cf]/70 bg-[#104754] text-[#c8fff6] hover:bg-[#165c6c]'
-                    : coopActive
-                      ? 'border-[#ffe38a]/60 bg-[#2a3322] text-[#fff1c2]'
-                      : 'border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a]'
+                className={`relative flex h-8 items-center justify-center rounded-lg border text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  coopActive && coop.roomCode
+                    ? coopConnected
+                      ? 'gap-1 px-1.5 border-[#5de0cf]/70 bg-[#104754] text-[#c8fff6] hover:bg-[#165c6c]'
+                      : 'gap-1 px-1.5 border-[#ffe38a]/60 bg-[#2a3322] text-[#fff1c2]'
+                    : 'w-8 border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a]'
                 }`}
               >
-                <Users className="h-3.5 w-3.5 text-[#7bf1d8]" />
-                <span className="font-mono-num">
-                  {coopActive && coop.roomCode
-                    ? `#${coop.roomCode} • ${coop.playerCount}/${coop.maxPlayers}${
-                        coop.pingMs !== null ? ` • ${coop.pingMs}мс` : ''
-                      }`
-                    : 'Кооп'}
-                </span>
+                <Users className="h-3.5 w-3.5 text-[#7bf1d8] shrink-0" />
+                {coopActive && coop.roomCode && (
+                  <span className="font-mono-num leading-none">#{coop.roomCode}</span>
+                )}
+                {coopConnected && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-[#4cf5b4] ring-1 ring-[#05151e]"
+                  />
+                )}
               </button>
-            </>
-          )}
 
-          {focusLevel === 0 && (
-            <>
               {coopConnected && (
                 <button
                   type="button"
                   tabIndex={-1}
+                  data-testid="hud-beacon-btn"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     onSendPing();
@@ -500,6 +502,7 @@ export const CellHud: React.FC<CellHudProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                data-testid="hud-mate-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onSummonMate();
@@ -518,6 +521,7 @@ export const CellHud: React.FC<CellHudProps> = ({
               <button
                 type="button"
                 tabIndex={-1}
+                data-testid="hud-galaxy-btn"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onOpenGalaxy();
@@ -528,21 +532,24 @@ export const CellHud: React.FC<CellHudProps> = ({
               >
                 <Compass className="h-4 w-4" />
               </button>
-
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleMute();
-                }}
-                aria-label={muted ? 'Включить звук (M)' : 'Выключить звук (M)'}
-                title="Звук [M]"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a] transition-colors cursor-pointer"
-              >
-                {muted ? <VolumeX className="h-4 w-4 text-[#f08b7d]" /> : <Volume2 className="h-4 w-4" />}
-              </button>
             </>
+          )}
+
+          {focusLevel < 2 && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-mute-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              aria-label={muted ? 'Включить звук (M)' : 'Выключить звук (M)'}
+              title="Звук [M]"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a] transition-colors cursor-pointer"
+            >
+              {muted ? <VolumeX className="h-4 w-4 text-[#f08b7d]" /> : <Volume2 className="h-4 w-4" />}
+            </button>
           )}
 
           {/* 3-Step Focus Mode Toggle (0 -> 1/3 -> 2/3 -> 3/3 -> 0) */}
@@ -608,7 +615,7 @@ export const CellHud: React.FC<CellHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM ROW: Bio-Radar (left, hidden at Focus >= 1) + Abilities (hidden at Focus >= 1) + 8-Stratum Scale Bar (hidden at Focus >= 2) */}
+      {/* BOTTOM ROW: Bio-Radar (hidden at Focus >= 1) + Abilities (hidden at Focus >= 2) + 8-Stratum Scale Bar (hidden at Focus >= 1) */}
       {focusLevel < 2 && (
         <div className="flex items-end justify-between gap-4">
           {focusLevel === 0 ? (
@@ -623,131 +630,131 @@ export const CellHud: React.FC<CellHudProps> = ({
           )}
 
           <div className="mx-auto flex flex-col items-center gap-2.5 w-full max-w-4xl">
-            {/* Active Organelle Ability & Survival Slots (hidden at Focus >= 1) */}
+            {/* Active Organelle Ability & Survival Slots (kept at Focus 1, hidden at Focus >= 2) */}
+            <div
+              data-testid="hud-abilities"
+              className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5"
+            >
+              <AbilityButton
+                keyLabel="Пробел"
+                name="Рывок"
+                cooldownRatio={hud.dashCooldownRatio}
+                unlocked={true}
+                accent="#68e8f5"
+                onClick={onTriggerDash}
+              />
+              <AbilityButton
+                keyLabel="R"
+                name="Плевок"
+                cooldownRatio={hud.spitCooldownRatio}
+                unlocked={hud.hasSpitter}
+                accent="#d8ff78"
+                onClick={onTriggerSpit}
+              />
+              <AbilityButton
+                keyLabel="Q"
+                name="Облако яда"
+                cooldownRatio={hud.poisonCooldownRatio}
+                unlocked={hud.hasPoison}
+                accent="#a2f56b"
+                onClick={onTriggerPoison}
+              />
+              <AbilityButton
+                keyLabel="F"
+                name="Ток (0.8с)"
+                cooldownRatio={hud.electricCooldownRatio}
+                unlocked={hud.hasElectric}
+                accent="#96dcff"
+                onClick={onTriggerElectric}
+              />
+              <AbilityButton
+                keyLabel="B"
+                name={hud.buildMode ? 'Стройка ВКЛ' : `Полоска (${hud.plantFibers})`}
+                cooldownRatio={0}
+                unlocked={true}
+                active={hud.buildMode}
+                accent="#7df7b4"
+                onClick={onBuildShelter}
+              />
+              <AbilityButton
+                keyLabel="Z"
+                name={hud.isSleeping ? 'Проснуться' : 'Сон (×6)'}
+                cooldownRatio={0}
+                unlocked={true}
+                accent="#ffe38a"
+                onClick={onToggleSleep}
+              />
+              <AbilityButton
+                keyLabel="X"
+                name={
+                  hud.needsBreathing
+                    ? hud.isSurfaced
+                      ? 'Нырнуть'
+                      : 'Всплыть / Уворот'
+                    : 'Уворот (1с)'
+                }
+                cooldownRatio={hud.dodgeCooldownRatio}
+                unlocked={true}
+                active={hud.isDodging || hud.isSurfaced}
+                accent="#9cf4ff"
+                onClick={onToggleSurface}
+              />
+            </div>
+
+            {/* Spore-Style 8-Stratum Ascent & Evolution Progress Bar (hidden on 1st Focus press!) */}
             {focusLevel === 0 && (
               <div
-                data-testid="hud-abilities"
-                className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5"
+                data-testid="hud-evolution-bar"
+                className="hud-surface w-full max-w-2xl rounded-xl px-4 py-2.5"
               >
-                <AbilityButton
-                  keyLabel="Пробел"
-                  name="Рывок"
-                  cooldownRatio={hud.dashCooldownRatio}
-                  unlocked={true}
-                  accent="#68e8f5"
-                  onClick={onTriggerDash}
-                />
-                <AbilityButton
-                  keyLabel="R"
-                  name="Плевок"
-                  cooldownRatio={hud.spitCooldownRatio}
-                  unlocked={hud.hasSpitter}
-                  accent="#d8ff78"
-                  onClick={onTriggerSpit}
-                />
-                <AbilityButton
-                  keyLabel="Q"
-                  name="Облако яда"
-                  cooldownRatio={hud.poisonCooldownRatio}
-                  unlocked={hud.hasPoison}
-                  accent="#a2f56b"
-                  onClick={onTriggerPoison}
-                />
-                <AbilityButton
-                  keyLabel="F"
-                  name="Ток (0.8с)"
-                  cooldownRatio={hud.electricCooldownRatio}
-                  unlocked={hud.hasElectric}
-                  accent="#96dcff"
-                  onClick={onTriggerElectric}
-                />
-                <AbilityButton
-                  keyLabel="B"
-                  name={hud.buildMode ? 'Стройка ВКЛ' : `Полоска (${hud.plantFibers})`}
-                  cooldownRatio={0}
-                  unlocked={true}
-                  active={hud.buildMode}
-                  accent="#7df7b4"
-                  onClick={onBuildShelter}
-                />
-                <AbilityButton
-                  keyLabel="Z"
-                  name={hud.isSleeping ? 'Проснуться' : 'Сон (×6)'}
-                  cooldownRatio={0}
-                  unlocked={true}
-                  accent="#ffe38a"
-                  onClick={onToggleSleep}
-                />
-                <AbilityButton
-                  keyLabel="X"
-                  name={
-                    hud.needsBreathing
-                      ? hud.isSurfaced
-                        ? 'Нырнуть'
-                        : 'Всплыть / Уворот'
-                      : 'Уворот (1с)'
-                  }
-                  cooldownRatio={hud.dodgeCooldownRatio}
-                  unlocked={true}
-                  active={hud.isDodging || hud.isSurfaced}
-                  accent="#9cf4ff"
-                  onClick={onToggleSurface}
-                />
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-display font-bold text-[#e8fbf8] truncate" data-testid="hud-stratum">
+                      Слой {hud.sizeTier}/8: {hud.stratumName}
+                    </span>
+                    <span aria-hidden="true" className="text-[#69959a]">·</span>
+                    <span className="font-mono-num text-[#8ad8d6] whitespace-nowrap">
+                      {hud.tierLabel} ({hud.micronsLabel})
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="font-mono-num font-bold text-[#ffe38a]" data-testid="hud-evo-pct">
+                      {Math.round(hud.evolutionProgress)}%
+                    </span>
+                    {hud.readyForLand && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onEnterCreatureStage();
+                        }}
+                        className="pointer-events-auto flex items-center gap-1 rounded-md bg-[#e8b948] px-2.5 py-1 text-[11px] font-bold text-[#05161f] hover:bg-[#f5cb6e] whitespace-nowrap cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        Выйти на сушу
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="relative mt-2 h-2.5 w-full rounded-sm bg-[#04141d] overflow-hidden">
+                  <div
+                    className="h-full bg-[#2bb6a8]"
+                    style={{ width: `${Math.max(2, hud.evolutionProgress)}%` }}
+                  />
+                  {/* 8 Ecological Stratum Milestones */}
+                  {[12.5, 25, 37.5, 50, 62.5, 75, 87.5].map((mark) => (
+                    <div
+                      key={mark}
+                      className="absolute inset-y-0 w-[1.5px] bg-[#082433]"
+                      style={{ left: `${mark}%` }}
+                    />
+                  ))}
+                </div>
               </div>
             )}
-
-            {/* Spore-Style 8-Stratum Ascent & Evolution Progress Bar (hidden at Focus >= 2) */}
-            <div
-              data-testid="hud-evolution-bar"
-              className="hud-surface w-full max-w-2xl rounded-xl px-4 py-2.5"
-            >
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-display font-bold text-[#e8fbf8] truncate" data-testid="hud-stratum">
-                    Слой {hud.sizeTier}/8: {hud.stratumName}
-                  </span>
-                  <span aria-hidden="true" className="text-[#69959a]">·</span>
-                  <span className="font-mono-num text-[#8ad8d6] whitespace-nowrap">
-                    {hud.tierLabel} ({hud.micronsLabel})
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="font-mono-num font-bold text-[#ffe38a]" data-testid="hud-evo-pct">
-                    {Math.round(hud.evolutionProgress)}%
-                  </span>
-                  {hud.readyForLand && (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      onClick={(e) => {
-                        e.currentTarget.blur();
-                        onEnterCreatureStage();
-                      }}
-                      className="pointer-events-auto flex items-center gap-1 rounded-md bg-[#e8b948] px-2.5 py-1 text-[11px] font-bold text-[#05161f] hover:bg-[#f5cb6e] whitespace-nowrap cursor-pointer"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      Выйти на сушу
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="relative mt-2 h-2.5 w-full rounded-sm bg-[#04141d] overflow-hidden">
-                <div
-                  className="h-full bg-[#2bb6a8]"
-                  style={{ width: `${Math.max(2, hud.evolutionProgress)}%` }}
-                />
-                {/* 8 Ecological Stratum Milestones */}
-                {[12.5, 25, 37.5, 50, 62.5, 75, 87.5].map((mark) => (
-                  <div
-                    key={mark}
-                    className="absolute inset-y-0 w-[1.5px] bg-[#082433]"
-                    style={{ left: `${mark}%` }}
-                  />
-                ))}
-              </div>
-            </div>
           </div>
 
           <div className="hidden sm:block w-12 shrink-0" />

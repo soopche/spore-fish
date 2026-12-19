@@ -217,6 +217,7 @@ export default function App() {
   } | null>(null);
   const stage2ReadyRef = useRef(false);
   const worldSeqRef = useRef(0);
+  const seenPeerIdsRef = useRef<Set<string>>(new Set());
   const miniPauseShownAtRef = useRef(0);
 
   saveRef.current = save;
@@ -469,13 +470,36 @@ export default function App() {
         },
         onPeersChange: (peers) => {
           if (connectTokenRef.current !== token) return;
-          simRef.current?.setCoopPeers(peers);
+          const sim = simRef.current;
+          sim?.setCoopPeers(peers);
+
+          // If Host sees a brand-new peer (even if join_request was missed), push a full world snapshot immediately!
+          const room = mqttRoomRef.current;
+          if (room && room.isHost && sim) {
+            let sawNewPeer = false;
+            for (const p of peers) {
+              if (!seenPeerIdsRef.current.has(p.playerId)) {
+                sawNewPeer = true;
+                break;
+              }
+            }
+            seenPeerIdsRef.current = new Set(peers.map((p) => p.playerId));
+            if (sawNewPeer) {
+              const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
+              room.publishWorldSnapshot(worldSnap);
+            }
+          } else {
+            seenPeerIdsRef.current = new Set(peers.map((p) => p.playerId));
+          }
         },
         onWorldSnapshot: (snapshot: MqttWorldSnapshot) => {
           if (connectTokenRef.current !== token) return;
           const room = mqttRoomRef.current;
-          if (!room || room.isHost) return;
-          simRef.current?.applyWorldSnapshot(snapshot);
+          if (room && room.isHost) return;
+          const sim = simRef.current;
+          if (!sim) return;
+          sim.setCoopRole('client');
+          sim.applyWorldSnapshot(snapshot);
         },
         onEvent: (ev: MqttRoomEvent) => {
           const room = mqttRoomRef.current;
@@ -515,7 +539,11 @@ export default function App() {
           }
 
           if (ev.type === 'hit' && ev.fromId !== room.selfPlayerId) {
-            sim.applyRemoteNpcHit(ev.targetId, ev.dmg, ev.fromName);
+            const res = sim.applyRemoteNpcHit(ev.targetId, ev.dmg, ev.fromName);
+            if (room.isHost && res.killed) {
+              const npcSnap = sim.exportNpcSyncSnapshot(++worldSeqRef.current);
+              room.publishWorldSnapshot(npcSnap);
+            }
             return;
           }
 

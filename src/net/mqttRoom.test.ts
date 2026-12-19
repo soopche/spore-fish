@@ -9,6 +9,7 @@ import {
   STATE_PUBLISH_MIN_INTERVAL_MS,
   buildMorphologyFromPeerState,
   compactOrgansToParts,
+  electAuthoritativeHostId,
   extrapolatePosition,
   generateRoomCode,
   getBrokerLabel,
@@ -210,4 +211,16 @@ test('fast NPC-only MqttWorldSnapshot allows omitting foods and shelters to mini
   assert.equal(fastNpcTick.foods, undefined);
   assert.equal(fastNpcTick.shelters, undefined);
   assert.equal(fastNpcTick.npcs.length, 1);
+});
+
+test('electAuthoritativeHostId deterministically elects the same single Host across all peers', () => {
+  const peerA = 'p_m1a_001';
+  const peerB = 'p_m1a_002';
+  const peerC = 'p_m1a_003';
+  assert.equal(electAuthoritativeHostId(peerA, [peerB, peerC]), peerA);
+  assert.equal(electAuthoritativeHostId(peerB, [peerC, peerA]), peerA);
+  assert.equal(electAuthoritativeHostId(peerC, [peerB, peerA]), peerA);
+  // After peerA disconnects, remaining peers deterministically agree on peerB!
+  assert.equal(electAuthoritativeHostId(peerB, [peerC]), peerB);
+  assert.equal(electAuthoritativeHostId(peerC, [peerB]), peerB);
 });

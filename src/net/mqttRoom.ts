@@ -354,6 +354,23 @@ export function extrapolatePosition(
 }
 
 /**
+ * Deterministic Host election: every connected player sorts all active playerIds
+ * lexicographically and picks the lowest ID so rooms never get stuck host-less
+ * (e.g. when both players join via `?room=XX` or the original Host refreshes).
+ */
+export function electAuthoritativeHostId(
+  selfPlayerId: string,
+  peerIds: Iterable<string>
+): string {
+  const all = [selfPlayerId];
+  for (const id of peerIds) {
+    if (id && id !== selfPlayerId) all.push(id);
+  }
+  all.sort();
+  return all[0];
+}
+
+/**
  * Reconciles a client's local shelter strips with Host's authoritative snapshot,
  * preserving strips newly placed by this client within `graceMs` so they never flicker
  * before Host receives `shelter_place` and echoes them in the next snapshot.
@@ -451,6 +468,9 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
 
   let client: MqttClient | null = null;
   let status: MqttRoomStatus = 'connecting';
+  let effectiveIsHost = options.isHost;
+  let connectedAt = Date.now();
+  let lastHostSnapshotAt = 0;
   let activeBrokerUrl = primaryUrl;
   let pingMs: number | null = null;
   let errorMessage: string | null = null;
@@ -462,7 +482,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
   const buildSnapshot = (): MqttRoomSnapshot => ({
     status,
     roomCode,
-    isHost: options.isHost,
+    isHost: effectiveIsHost,
     brokerName: getBrokerLabel(activeBrokerUrl),
     brokerUrl: activeBrokerUrl,
     selfPlayerId,
@@ -528,11 +548,19 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
     }
 
     if (topic === topics.worldSnapshot) {
-      if (options.isHost) return; // Host is authoritative source of snapshots
       const snap = safeJsonParse<MqttWorldSnapshot>(rawPayload);
-      if (snap && snap.hostId !== selfPlayerId) {
-        options.onWorldSnapshot?.(snap);
+      if (!snap || !snap.hostId || snap.hostId === selfPlayerId) return;
+      lastHostSnapshotAt = Date.now();
+      if (effectiveIsHost) {
+        // Split-brain tie-breaker: if another Host has a lexicographically smaller ID, yield cleanly
+        if (snap.hostId < selfPlayerId) {
+          effectiveIsHost = false;
+          emitStatus();
+        } else {
+          return;
+        }
       }
+      options.onWorldSnapshot?.(snap);
       return;
     }
 
@@ -752,6 +780,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
 
   // Initial subscribe + announce join
   activeClient.subscribe([topics.stateWildcard, topics.worldSnapshot, topics.events], { qos: 0 });
+  connectedAt = Date.now();
   status = 'connected';
   errorMessage = null;
   emitStatus();
@@ -782,7 +811,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
   sendPingNow();
   pingIntervalId = setInterval(sendPingNow, 3000);
 
-  // Prune stale disconnected peers every 2.5s
+  // Prune stale disconnected peers & run automatic Host election every 1.2s
   pruneIntervalId = setInterval(() => {
     if (closed) return;
     const now = Date.now();
@@ -796,11 +825,32 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
     if (changed) {
       emitPeers();
     }
-  }, 2500);
+
+    // Automatic deterministic Host election if no Host snapshot has arrived for >= 2.2s
+    // (fixes `?room=XX` reloads, host disconnects, or two friends joining the same room link!)
+    if (status === 'connected' && !effectiveIsHost) {
+      const silentForMs = now - Math.max(connectedAt, lastHostSnapshotAt);
+      if (silentForMs >= 2200) {
+        const elected = electAuthoritativeHostId(selfPlayerId, peers.keys());
+        if (elected === selfPlayerId) {
+          effectiveIsHost = true;
+          emitStatus();
+        } else {
+          publishJson(topics.events, {
+            type: 'join_request',
+            playerId: selfPlayerId,
+            name: options.playerName,
+          } satisfies MqttRoomEvent);
+        }
+      }
+    }
+  }, 1200);
 
   return {
     roomCode,
-    isHost: options.isHost,
+    get isHost() {
+      return effectiveIsHost;
+    },
     selfPlayerId,
     getSnapshot: buildSnapshot,
     publishState: (state, force = false) => {
@@ -815,7 +865,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       publishJson(topics.stateFor(selfPlayerId), full, 0);
     },
     publishWorldSnapshot: (snapshot) => {
-      if (!options.isHost) return;
+      if (!effectiveIsHost) return;
       const full: MqttWorldSnapshot = {
         ...snapshot,
         hostId: selfPlayerId,

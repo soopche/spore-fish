@@ -21,6 +21,11 @@ import {
   persistSaveState,
 } from './core/evolutionState';
 import { ORGAN_LIST } from './core/organCatalog';
+import {
+  buildStage2TransferPayload,
+  buildStage2Url,
+  copyTextToClipboard,
+} from './core/stage2Transfer';
 import type {
   AppScreen,
   CellGeneUpgrades,
@@ -821,6 +826,76 @@ export default function App() {
     setScreen('galaxy');
   }, []);
 
+  const buildCurrentStage2Payload = useCallback(() => {
+    const currentSave = saveRef.current;
+    const activeRoom =
+      mqttRoomRef.current && mqttRoomRef.current.getSnapshot().status === 'connected'
+        ? mqttRoomRef.current.roomCode
+        : coop.status === 'connected'
+          ? coop.roomCode
+          : null;
+    const liveDna = simRef.current ? simRef.current.getLocalCoopSnapshot().dna : hud.dna;
+    return buildStage2TransferPayload({
+      morphology: currentSave.morphology,
+      progress: currentSave.cellProgress,
+      liveDna,
+      coopRoomCode: activeRoom,
+    });
+  }, [coop.roomCode, coop.status, hud.dna]);
+
+  const stage2Url = buildStage2Url(
+    buildStage2TransferPayload({
+      morphology: save.morphology,
+      progress: save.cellProgress,
+      liveDna: hud.dna,
+      coopRoomCode: coop.status === 'connected' ? coop.roomCode : null,
+    })
+  );
+
+  const handleLaunchStage2 = useCallback(
+    (anchorEl: HTMLAnchorElement) => {
+      const payload = buildCurrentStage2Payload();
+      const freshUrl = buildStage2Url(payload);
+      anchorEl.href = freshUrl;
+
+      stage2ReadyRef.current = true;
+      const room = mqttRoomRef.current;
+      if (room && room.getSnapshot().status === 'connected') {
+        room.publishEvent({
+          type: 'stage2_ready',
+          playerId: room.selfPlayerId,
+          name: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+          dna: payload.dnaPoints,
+        });
+      }
+      setSave((prev) => {
+        const migrated = migrateCellToCreatureProgress(prev);
+        persistSaveState(migrated);
+        return migrated;
+      });
+      simRef.current?.showToast(
+        `Переход на Этап 2: ДНК «${payload.speciesName}» передан в ссылку!`,
+        3.2
+      );
+    },
+    [buildCurrentStage2Payload]
+  );
+
+  const handleCopyStage2Dna = useCallback(async (): Promise<boolean> => {
+    const payload = buildCurrentStage2Payload();
+    const jsonText = JSON.stringify(payload, null, 2);
+    const ok = await copyTextToClipboard(jsonText);
+    if (ok) {
+      simRef.current?.showToast(
+        `Код ДНК (JSON) для «${payload.speciesName}» скопирован в буфер обмена!`,
+        3.0
+      );
+    } else {
+      simRef.current?.showToast('Не удалось скопировать код ДНК в буфер обмена.', 3.0);
+    }
+    return ok;
+  }, [buildCurrentStage2Payload]);
+
   const enterCreatureStage = useCallback(() => {
     setCoopOpen(false);
     stage2ReadyRef.current = true;
@@ -1200,7 +1275,9 @@ export default function App() {
           onSendPing={handleSendCoopPing}
           onSummonMate={() => simRef.current?.summonMate()}
           onOpenGalaxy={openGalaxy}
-          onEnterCreatureStage={enterCreatureStage}
+          stage2Url={stage2Url}
+          onLaunchStage2={handleLaunchStage2}
+          onCopyStage2Dna={handleCopyStage2Dna}
           onToggleMute={toggleMute}
           onToggleFullscreen={toggleFullscreen}
           onCycleFocus={cycleHudFocus}
@@ -1232,7 +1309,10 @@ export default function App() {
       {screen === 'galaxy' && (
         <GalaxyMap
           save={save}
+          stage2Url={stage2Url}
           onChangeSeed={handleChangeGalaxySeed}
+          onLaunchStage2={handleLaunchStage2}
+          onCopyStage2Dna={handleCopyStage2Dna}
           onEnterCreatureStage={enterCreatureStage}
           onBack={() => setScreen(previousScreen === 'playing' ? 'playing' : 'title')}
         />

@@ -106,6 +106,22 @@ export interface AttachedOrgan {
   mirrorId?: string;
 }
 
+export type SnoutStyle = 'none' | 'amphibian' | 'predator' | 'beak' | 'broad';
+export type TailFinStyle = 'none' | 'fish' | 'shark' | 'amphibian';
+
+export interface MorphCustomStyle {
+  /** Custom snout/muzzle silhouette for Stage 6–8 ('none' removes snout completely) */
+  snoutStyle?: SnoutStyle;
+  /** Snout protrusion scale multiplier (0.7..1.45) */
+  snoutScale?: number;
+  /** Custom caudal tail fin for Stage 6–8 ('none' removes caudal fin completely) */
+  tailFinStyle?: TailFinStyle;
+  /** When false, disables hardcoded fallback evolutionary limbs so deleted limbs stay deleted */
+  autoLimbs?: boolean;
+  /** Show/hide dorsal spine, scales & gill slits on Stage 6–8 */
+  showScales?: boolean;
+}
+
 export interface CellMorphology {
   speciesName: string;
   /** Number of soft spine nodes (3..6) */
@@ -122,6 +138,8 @@ export interface CellMorphology {
   accentColor: string;
   pattern: BodyPattern;
   organs: AttachedOrgan[];
+  /** Stage 6–8 customizable snout, tail fin, scales, and evolutionary limbs settings */
+  morphStyle?: MorphCustomStyle;
 }
 
 export interface ComputedCellStats {

@@ -23,9 +23,9 @@ export interface SizeTierSpec {
 }
 
 /**
- * 8 Deep Ecological Strata — tuned 25% faster (MAX_CELL_BIOMASS = 27000) with crisp escalation:
- * Tier 1 is friendly & learnable; Tiers 2–8 ramp up enemy speed, density, bosses (4+), fierce nights (4+),
- * and visibly morph the organism from Cell (1–5) -> Proto-Fish (6) -> Fish with Arms (7) -> Proto-Amphibian with Snout & Legs (8)!
+ * 8 Deep Ecological Strata — Strata 1–6 stay brisk & punchy, while the final 2 strata (7 & 8)
+ * require 2× more biomass (MAX_CELL_BIOMASS = 37800) for a meatier late-game fish -> amphibian journey!
+ * Visibly morphs the organism from Cell (1–5) -> Proto-Fish (6) -> Fish with Arms (7) -> Proto-Amphibian (8).
  */
 export const SIZE_TIERS: SizeTierSpec[] = [
   {
@@ -136,7 +136,7 @@ export const SIZE_TIERS: SizeTierSpec[] = [
     stratumName: 'Поверхностный риф',
     micronsLabel: '680 мкм',
     minBiomass: 16200,
-    maxBiomass: 21450,
+    maxBiomass: 26700,
     baseRadius: 154,
     cameraZoom: 0.39,
     waterTopHex: '#208282',
@@ -152,8 +152,8 @@ export const SIZE_TIERS: SizeTierSpec[] = [
     label: 'Прото-амфибия',
     stratumName: 'Кромка суши',
     micronsLabel: '1400 мкм',
-    minBiomass: 21450,
-    maxBiomass: 27000,
+    minBiomass: 26700,
+    maxBiomass: 37800,
     baseRadius: 205,
     cameraZoom: 0.31,
     waterTopHex: '#299188',
@@ -166,7 +166,7 @@ export const SIZE_TIERS: SizeTierSpec[] = [
   },
 ];
 
-export const MAX_CELL_BIOMASS = 27000;
+export const MAX_CELL_BIOMASS = 37800;
 export const MAX_GENE_UPGRADE_LEVEL = 10;
 
 export const COLOSSAL_TITAN_BASE_RADIUS = 148;
@@ -263,6 +263,44 @@ export function getNightThreatProfile(sizeTier: number): {
     stalkerSpeedMult: Number((1.06 + (t - 4) * 0.035).toFixed(2)), // 1.06x -> 1.20x max
     stalkerDamageMult: Number((1.06 + (t - 4) * 0.055).toFixed(2)), // 1.06x -> 1.28x max
     shelterAggroRadiusMult: Number((1.22 + (t - 4) * 0.05).toFixed(2)),
+  };
+}
+
+export const SURFACE_DODGE_DURATION_SEC = 1.15;
+
+/**
+ * Escalates hostile predator strength on the final 2 strata (Tiers 7 & 8),
+ * with an extra multiplier in co-op so 2–4 players still face intense late-game survival tension.
+ */
+export function getLateStagePredatorScaling(
+  sizeTier: number,
+  coopPlayerCount = 1
+): { hpMult: number; damageMult: number; speedMult: number } {
+  const t = Math.max(1, Math.min(8, Math.round(sizeTier)));
+  const players = Math.max(1, Math.min(4, Math.round(coopPlayerCount)));
+  const extraPlayers = players - 1;
+
+  if (t <= 6) {
+    return {
+      hpMult: Number((1 + extraPlayers * 0.22).toFixed(2)),
+      damageMult: Number((1 + extraPlayers * 0.1).toFixed(2)),
+      speedMult: 1.0,
+    };
+  }
+
+  if (t === 7) {
+    return {
+      hpMult: Number((1.32 + extraPlayers * 0.52).toFixed(2)),
+      damageMult: Number((1.28 + extraPlayers * 0.26).toFixed(2)),
+      speedMult: Number(Math.min(1.22, 1.07 + extraPlayers * 0.04).toFixed(2)),
+    };
+  }
+
+  // Tier 8 (final stratum): apex predators & bosses hit much harder and tougher, especially in co-op!
+  return {
+    hpMult: Number((1.52 + extraPlayers * 0.62).toFixed(2)),
+    damageMult: Number((1.44 + extraPlayers * 0.32).toFixed(2)),
+    speedMult: Number(Math.min(1.25, 1.12 + extraPlayers * 0.05).toFixed(2)),
   };
 }
 

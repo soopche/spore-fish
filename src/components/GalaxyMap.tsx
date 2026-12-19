@@ -1,24 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Compass, RefreshCw, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, Compass, Copy, ExternalLink, RefreshCw, Sparkles } from 'lucide-react';
 import { generateProceduralGalaxy, type ProceduralStarSystem } from '../core/galaxyGenerator';
 import type { EvolutionSaveState } from '../core/types';
 
 interface GalaxyMapProps {
   save: EvolutionSaveState;
+  stage2Url: string;
   onChangeSeed: (newSeed: number) => void;
+  onLaunchStage2: (anchorEl: HTMLAnchorElement) => void;
+  onCopyStage2Dna: () => Promise<boolean>;
   onEnterCreatureStage: () => void;
   onBack: () => void;
 }
 
 export const GalaxyMap: React.FC<GalaxyMapProps> = ({
   save,
+  stage2Url,
   onChangeSeed,
+  onLaunchStage2,
+  onCopyStage2Dna,
   onEnterCreatureStage,
   onBack,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const systems = useMemo(() => generateProceduralGalaxy(save.galaxy.seed, 175, 5), [save.galaxy.seed]);
   const [selectedId, setSelectedId] = useState<string>('sys_home_0');
+  const [dnaCopied, setDnaCopied] = useState(false);
+
+  const handleCopyDna = async () => {
+    const ok = await onCopyStage2Dna();
+    if (ok) {
+      setDnaCopied(true);
+      window.setTimeout(() => setDnaCopied(false), 2200);
+    }
+  };
 
   const selectedSystem = useMemo(
     () => systems.find((s) => s.id === selectedId) ?? systems[0],
@@ -269,16 +284,45 @@ export const GalaxyMap: React.FC<GalaxyMapProps> = ({
               <p className="mt-1 text-xs text-[#b5cedb]">
                 Вид от своего персонажа (в духе Mount &amp; Blade), найм спутников-болванчиков, развитие ДНК → Опыт, голод, телосложение, ловкость прыжков и плавный прогресс технологий на часы.
               </p>
-              <button
-                type="button"
-                onClick={onEnterCreatureStage}
-                className="mt-3 w-full flex items-center justify-center gap-1.5 rounded-md bg-[#e8b948] px-3 py-2 text-xs font-bold text-[#07151f] hover:bg-[#f5cb6e] transition-colors"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {save.cellProgress.readyForLand
-                  ? 'Выйти на сушу (Перенос прогресса)'
-                  : 'Открыть прототип этапа существа'}
-              </button>
+              <div className="mt-3 flex flex-col gap-2">
+                <a
+                  href={stage2Url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="galaxy-stage2-link"
+                  onClick={(e) => onLaunchStage2(e.currentTarget)}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-md bg-[#e8b948] px-3 py-2 text-xs font-bold text-[#07151f] hover:bg-[#f5cb6e] transition-colors cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Выйти на сушу (Этап 2)
+                  <ExternalLink className="h-3 w-3 opacity-80" />
+                </a>
+                <button
+                  type="button"
+                  data-testid="galaxy-copy-dna-btn"
+                  onClick={handleCopyDna}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-md border border-[#ffe38a]/35 bg-[#0c2635] px-3 py-1.5 text-xs font-semibold text-[#ffe8a3] hover:bg-[#143a4f] transition-colors cursor-pointer"
+                >
+                  {dnaCopied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#7bf1d8]" />
+                      Код ДНК (JSON) скопирован!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Скопировать код ДНК (JSON)
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onEnterCreatureStage}
+                  className="w-full rounded-md border border-[#74d4d6]/20 bg-[#0b1f2d] px-3 py-1.5 text-[11px] font-medium text-[#9ec7d4] hover:bg-[#113044] transition-colors cursor-pointer"
+                >
+                  Открыть локальный прототип суши
+                </button>
+              </div>
             </div>
 
             <div className="rounded-lg border border-[#74d4d6]/15 bg-[#091c2a] p-3">

@@ -15,18 +15,23 @@ import {
   computeCellStats,
   getScaledOrganDnaCost,
   isOrganAllowedAtStratum,
+  materializeStageEvolutionLimbs,
   ORGAN_CATALOG,
   ORGAN_LIST,
   removeOrganWithRefund,
   resizeOrganWithDnaDelta,
+  swapOrganTypeWithDnaDelta,
 } from '../core/organCatalog';
 import type {
   BodyPattern,
   CellGeneUpgrades,
   CellMorphology,
+  MorphCustomStyle,
   MorphStage,
   OrganCategory,
   OrganType,
+  SnoutStyle,
+  TailFinStyle,
 } from '../core/types';
 import { renderOrganicCell } from '../game/cellRenderer';
 import {
@@ -73,6 +78,21 @@ const PATTERNS: Array<{ id: BodyPattern; label: string }> = [
   { id: 'stripes', label: 'Полосы' },
   { id: 'biolum', label: 'Биосвет' },
   { id: 'marble', label: 'Мрамор' },
+];
+
+const SNOUT_STYLES: Array<{ id: SnoutStyle; label: string }> = [
+  { id: 'none', label: 'Нет' },
+  { id: 'amphibian', label: 'Амфибия' },
+  { id: 'predator', label: 'Хищная' },
+  { id: 'beak', label: 'Клюв' },
+  { id: 'broad', label: 'Широкая' },
+];
+
+const TAIL_FIN_STYLES: Array<{ id: TailFinStyle; label: string }> = [
+  { id: 'none', label: 'Нет' },
+  { id: 'fish', label: 'Рыбий' },
+  { id: 'shark', label: 'Акулий' },
+  { id: 'amphibian', label: 'Амфибия' },
 ];
 
 const DIET_LABELS = {
@@ -122,10 +142,14 @@ export const CellEditor: React.FC<CellEditorProps> = ({
   onApply,
   onCancel,
 }) => {
-  const [morphology, setMorphology] = useState<CellMorphology>(() => ({
-    ...initialMorphology,
-    organs: initialMorphology.organs.map((o) => ({ ...o })),
-  }));
+  const [morphology, setMorphology] = useState<CellMorphology>(() => {
+    const cloned: CellMorphology = {
+      ...initialMorphology,
+      organs: initialMorphology.organs.map((o) => ({ ...o })),
+      morphStyle: initialMorphology.morphStyle ? { ...initialMorphology.morphStyle } : undefined,
+    };
+    return sizeTier >= 6 ? materializeStageEvolutionLimbs(cloned, sizeTier) : cloned;
+  });
   const [dna, setDna] = useState<number>(initialDna);
   const [upgrades, setUpgrades] = useState<CellGeneUpgrades>(() => ({ ...initialUpgrades }));
   const [activeCategory, setActiveCategory] = useState<OrganCategory>('locomotion');
@@ -270,9 +294,15 @@ export const CellEditor: React.FC<CellEditorProps> = ({
     const dx = clientX - rect.left - cx;
     const dy = clientY - rect.top - cy;
     pointerWorldRef.current = { x: dx, y: dy };
+    const isFishOrHigher =
+      previewMorphRef.current === 'fish' ||
+      previewMorphRef.current === 'fish_arms' ||
+      previewMorphRef.current === 'amphibian_snout';
+    const xMult = isFishOrHigher ? 1.14 : 1;
+    const yMult = isFishOrHigher ? 0.9 : 1;
     return {
-      lx: dx / (previewRadius * morphology.lengthScale * 0.92),
-      ly: dy / (previewRadius * morphology.widthScale * 0.92),
+      lx: dx / (previewRadius * morphology.lengthScale * xMult * 0.92),
+      ly: dy / (previewRadius * morphology.widthScale * yMult * 0.92),
       radius: previewRadius,
     };
   };
@@ -319,11 +349,28 @@ export const CellEditor: React.FC<CellEditorProps> = ({
       return;
     }
 
-    // Otherwise hit-test existing organs to select & drag
+    // Otherwise hit-test existing organs (including protruding limb shafts!) to select & drag
     let hitId: string | null = null;
-    let bestDist = 0.36;
+    let bestDist = 0.42;
     for (const org of morphology.organs) {
-      const d = Math.hypot(org.localX - lx, org.localY - ly);
+      const rootDist = Math.hypot(org.localX - lx, org.localY - ly);
+      let d = rootDist;
+      if (
+        org.type === 'pectoral_fin' ||
+        org.type === 'claw_arm' ||
+        org.type === 'grab_hand' ||
+        org.type === 'webbed_leg' ||
+        org.type === 'amphib_leg' ||
+        org.type === 'tentacle_whip' ||
+        org.type === 'flagellum'
+      ) {
+        const reach = 0.34 * org.scale;
+        const midDist = Math.hypot(
+          org.localX + Math.cos(org.angle) * reach - lx,
+          org.localY + Math.sin(org.angle) * reach - ly
+        );
+        d = Math.min(d, midDist);
+      }
       if (d < bestDist) {
         bestDist = d;
         hitId = org.id;
@@ -465,15 +512,133 @@ export const CellEditor: React.FC<CellEditorProps> = ({
     soundEngine.playEatNutrient(false);
   };
 
-  const handleDeleteSelected = () => {
-    if (!selectedOrganId) return;
-    const res = removeOrganWithRefund(morphology.organs, selectedOrganId, symmetry);
-    setMorphology((prev) => ({ ...prev, organs: res.organs }));
+  const updateMorphStyle = (patch: Partial<MorphCustomStyle>) => {
+    setMorphology((prev) => ({
+      ...prev,
+      morphStyle: {
+        ...prev.morphStyle,
+        autoLimbs: false,
+        ...patch,
+      },
+    }));
+  };
+
+  const handleDeleteOrganById = (organId: string) => {
+    const res = removeOrganWithRefund(morphology.organs, organId, symmetry);
+    setMorphology((prev) => ({
+      ...prev,
+      organs: res.organs,
+      morphStyle:
+        sizeTier >= 6
+          ? { ...prev.morphStyle, autoLimbs: false }
+          : prev.morphStyle,
+    }));
     setDna((prev) => prev + res.dnaRefunded);
-    setSelectedOrganId(null);
+    if (selectedOrganId === organId || !res.organs.some((o) => o.id === selectedOrganId)) {
+      setSelectedOrganId(null);
+    }
     setFeedback(`Удалено (+${res.dnaRefunded} ДНК возвращено)`);
     soundEngine.playEatNutrient(false);
   };
+
+  const handleDeleteSelected = () => {
+    if (!selectedOrganId) return;
+    handleDeleteOrganById(selectedOrganId);
+  };
+
+  const handleSwapSelectedType = (nextType: OrganType) => {
+    if (!selectedOrgan) return;
+    if (!isOrganAllowedAtStratum(nextType, sizeTier)) {
+      setFeedback('Этот орган доступен на более высоком слое глубины.');
+      soundEngine.playHit(false);
+      return;
+    }
+    if (!unlockedSet.has(nextType)) {
+      setFeedback('Этот вариант органа ещё не открыт.');
+      soundEngine.playHit(false);
+      return;
+    }
+    const res = swapOrganTypeWithDnaDelta(
+      morphology.organs,
+      selectedOrgan.id,
+      nextType,
+      symmetry,
+      dna
+    );
+    if (res.error) {
+      setFeedback(res.error);
+      soundEngine.playHit(false);
+      return;
+    }
+    setMorphology((prev) => ({
+      ...prev,
+      organs: res.organs,
+      morphStyle: sizeTier >= 6 ? { ...prev.morphStyle, autoLimbs: false } : prev.morphStyle,
+    }));
+    if (res.dnaDelta !== 0) {
+      setDna((prev) => prev - res.dnaDelta);
+    }
+    setFeedback(
+      res.dnaDelta > 0
+        ? `Заменено на «${ORGAN_CATALOG[nextType].name}» (-${res.dnaDelta} ДНК)`
+        : res.dnaDelta < 0
+          ? `Заменено на «${ORGAN_CATALOG[nextType].name}» (+${Math.abs(res.dnaDelta)} ДНК)`
+          : `Заменено на «${ORGAN_CATALOG[nextType].name}»`
+    );
+    soundEngine.playEatNutrient(false);
+  };
+
+  const handleClearAllLimbs = () => {
+    const limbIds = morphology.organs
+      .filter((o) => ORGAN_CATALOG[o.type]?.category === 'limbs')
+      .map((o) => o.id);
+    if (limbIds.length === 0) {
+      updateMorphStyle({ autoLimbs: false });
+      setFeedback('Все конечности уже удалены.');
+      return;
+    }
+    let refund = 0;
+    const remaining = morphology.organs.filter((o) => {
+      if (ORGAN_CATALOG[o.type]?.category === 'limbs') {
+        refund += getScaledOrganDnaCost(o.type, o.scale);
+        return false;
+      }
+      return true;
+    });
+    setMorphology((prev) => ({
+      ...prev,
+      organs: remaining,
+      morphStyle: { ...prev.morphStyle, autoLimbs: false },
+    }));
+    setDna((prev) => prev + refund);
+    setSelectedOrganId(null);
+    setFeedback(`Все конечности удалены (+${refund} ДНК возвращено)`);
+    soundEngine.playEatNutrient(false);
+  };
+
+  // Delete / Backspace hotkey for selected organ in the editor
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedRef.current) {
+        e.preventDefault();
+        const id = selectedRef.current;
+        setMorphology((prev) => {
+          const res = removeOrganWithRefund(prev.organs, id, symmetry);
+          setDna((cur) => cur + res.dnaRefunded);
+          setSelectedOrganId(null);
+          setFeedback(`Удалено (+${res.dnaRefunded} ДНК возвращено)`);
+          return {
+            ...prev,
+            organs: res.organs,
+            morphStyle: sizeTier >= 6 ? { ...prev.morphStyle, autoLimbs: false } : prev.morphStyle,
+          };
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sizeTier, symmetry]);
 
   const handleRotateSelected = (deltaRad: number) => {
     if (!selectedOrgan) return;
@@ -603,6 +768,29 @@ export const CellEditor: React.FC<CellEditorProps> = ({
   const visibleOrgans = ORGAN_LIST.filter(
     (o) => o.category === effectiveCategory && isOrganAllowedAtStratum(o.type, sizeTier)
   );
+  const mountedLimbs = useMemo(
+    () => morphology.organs.filter((o) => ORGAN_CATALOG[o.type]?.category === 'limbs'),
+    [morphology.organs]
+  );
+  const selectedSwapOptions = useMemo(() => {
+    if (!selectedOrgan) return [];
+    const cat = ORGAN_CATALOG[selectedOrgan.type]?.category;
+    if (!cat) return [];
+    return ORGAN_LIST.filter(
+      (o) =>
+        o.category === cat &&
+        o.type !== selectedOrgan.type &&
+        unlockedSet.has(o.type) &&
+        isOrganAllowedAtStratum(o.type, sizeTier)
+    );
+  }, [selectedOrgan, sizeTier, unlockedSet]);
+
+  const currentSnoutStyle: SnoutStyle =
+    morphology.morphStyle?.snoutStyle ?? (sizeTier >= 8 ? 'amphibian' : 'none');
+  const currentSnoutScale = morphology.morphStyle?.snoutScale ?? 1.0;
+  const currentTailStyle: TailFinStyle =
+    morphology.morphStyle?.tailFinStyle ?? (sizeTier >= 6 ? 'fish' : 'none');
+  const currentShowScales = morphology.morphStyle?.showScales !== false;
 
   return (
     <div
@@ -701,6 +889,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
             </button>
             <button
               type="button"
+              data-testid="editor-tab-body"
               onClick={() => setEditorTab('body')}
               className={`rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 editorTab === 'body'
@@ -1016,6 +1205,189 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                 </div>
               </div>
 
+              {sizeTier >= 6 && (
+                <div
+                  data-testid="stage-morph-customizer"
+                  className="space-y-4 rounded-lg border border-[#5de0cf]/25 bg-[#092330] p-3"
+                >
+                  <div className="text-xs font-bold text-[#7bf1d8]">
+                    Морда, хвост и конечности (слои 6–8)
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs font-medium text-[#b5d9dc] mb-1.5">
+                      <span>Морда</span>
+                      {currentSnoutStyle !== 'none' && (
+                        <button
+                          type="button"
+                          data-testid="remove-snout-btn"
+                          onClick={() => {
+                            updateMorphStyle({ snoutStyle: 'none' });
+                            setFeedback('Морда удалена — чистый силуэт головы');
+                          }}
+                          className="text-[11px] font-semibold text-[#ff9b90] hover:text-[#ffd0c9] cursor-pointer"
+                        >
+                          Удалить
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {SNOUT_STYLES.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          data-testid={`snout-style-${st.id}`}
+                          onClick={() => {
+                            updateMorphStyle({ snoutStyle: st.id });
+                            setFeedback(
+                              st.id === 'none'
+                                ? 'Морда удалена'
+                                : `Выбрана морда: ${st.label}`
+                            );
+                          }}
+                          className={`rounded border py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                            currentSnoutStyle === st.id
+                              ? 'border-[#ffe38a] bg-[#144757] text-[#ffe38a]'
+                              : 'border-[#74d4d6]/15 bg-[#0a2431] text-[#9ec2c5] hover:bg-[#103344]'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                    {currentSnoutStyle !== 'none' && (
+                      <div className="mt-2.5">
+                        <div className="flex justify-between text-[11px] text-[#9ec7ca] mb-1">
+                          <span>Размер морды</span>
+                          <span className="font-mono-num">{Math.round(currentSnoutScale * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Размер морды"
+                          min={0.7}
+                          max={1.45}
+                          step={0.05}
+                          value={currentSnoutScale}
+                          onChange={(e) =>
+                            updateMorphStyle({ snoutScale: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#ffe38a]"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs font-medium text-[#b5d9dc] mb-1.5">
+                      <span>Хвостовой плавник</span>
+                      {currentTailStyle !== 'none' && (
+                        <button
+                          type="button"
+                          data-testid="remove-tail-btn"
+                          onClick={() => {
+                            updateMorphStyle({ tailFinStyle: 'none' });
+                            setFeedback('Хвостовой плавник удалён');
+                          }}
+                          className="text-[11px] font-semibold text-[#ff9b90] hover:text-[#ffd0c9] cursor-pointer"
+                        >
+                          Удалить
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {TAIL_FIN_STYLES.map((tf) => (
+                        <button
+                          key={tf.id}
+                          type="button"
+                          data-testid={`tail-style-${tf.id}`}
+                          onClick={() => {
+                            updateMorphStyle({ tailFinStyle: tf.id });
+                            setFeedback(
+                              tf.id === 'none'
+                                ? 'Хвостовой плавник удалён'
+                                : `Выбран хвост: ${tf.label}`
+                            );
+                          }}
+                          className={`rounded border py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                            currentTailStyle === tf.id
+                              ? 'border-[#5de0cf] bg-[#144757] text-[#dffef9]'
+                              : 'border-[#74d4d6]/15 bg-[#0a2431] text-[#9ec2c5] hover:bg-[#103344]'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-xs text-[#b5d9dc]">Чешуя и жабры</span>
+                    <button
+                      type="button"
+                      data-testid="toggle-scales-btn"
+                      onClick={() => updateMorphStyle({ showScales: !currentShowScales })}
+                      className={`rounded border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        currentShowScales
+                          ? 'border-[#5de0cf]/60 bg-[#144757] text-[#d9fff8]'
+                          : 'border-[#74d4d6]/20 bg-[#0a2431] text-[#8ab2b5]'
+                      }`}
+                    >
+                      {currentShowScales ? 'ВКЛ' : 'ВЫКЛ'}
+                    </button>
+                  </div>
+
+                  <div className="border-t border-[#74d4d6]/15 pt-2.5">
+                    <div className="flex items-center justify-between text-xs font-medium text-[#b5d9dc] mb-1.5">
+                      <span>Конечности ({mountedLimbs.length})</span>
+                      {mountedLimbs.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="clear-all-limbs-btn"
+                          onClick={handleClearAllLimbs}
+                          className="text-[11px] font-semibold text-[#ff9b90] hover:text-[#ffd0c9] cursor-pointer"
+                        >
+                          Удалить все
+                        </button>
+                      )}
+                    </div>
+                    {mountedLimbs.length === 0 ? (
+                      <p className="text-[11px] text-[#7ea6aa]">
+                        Конечности удалены. Добавьте новые во вкладке «Органы → Лапы».
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {mountedLimbs.map((limb) => (
+                          <div
+                            key={limb.id}
+                            className={`flex items-center justify-between gap-1.5 rounded border px-2 py-1 text-[11px] ${
+                              selectedOrganId === limb.id
+                                ? 'border-[#ffe38a] bg-[#143d4d] text-[#ffe38a]'
+                                : 'border-[#74d4d6]/15 bg-[#0a2431] text-[#cbe9eb]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOrganId(limb.id)}
+                              className="flex-1 text-left truncate cursor-pointer"
+                            >
+                              {ORGAN_CATALOG[limb.type].name} ({Math.round(limb.scale * 100)}%)
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Удалить ${ORGAN_CATALOG[limb.type].name}`}
+                              onClick={() => handleDeleteOrganById(limb.id)}
+                              className="rounded bg-[#5e1d1d] px-1.5 py-0.5 text-[10px] font-semibold text-[#ffd6d0] hover:bg-[#7d2727] cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="pt-2 border-t border-[#74d4d6]/15 flex gap-2">
                 <button
                   type="button"
@@ -1065,7 +1437,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                   : 'Перетаскивайте органы по мембране мышью или выберите новый орган слева')}
             </div>
             {visibleMorphModes.length > 1 && (
-              <div className="flex items-center gap-1 rounded-md border border-[#74d4d6]/20 bg-[#061c27]/92 p-1">
+              <div className="flex flex-wrap items-center justify-center gap-1 rounded-md border border-[#74d4d6]/20 bg-[#061c27]/92 p-1">
                 <span className="px-1.5 text-[10px] font-semibold text-[#89b5b9] whitespace-nowrap">
                   Форма:
                 </span>
@@ -1084,6 +1456,16 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                     {m.label}
                   </button>
                 ))}
+                {sizeTier >= 6 && (
+                  <button
+                    type="button"
+                    data-testid="open-morph-customizer-btn"
+                    onClick={() => setEditorTab('body')}
+                    className="ml-1 rounded border border-[#ffe38a]/40 bg-[#183842] px-2 py-0.5 text-[10px] font-semibold text-[#ffe38a] hover:bg-[#234d5b] whitespace-nowrap cursor-pointer"
+                  >
+                    Настроить морду/хвост
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1136,14 +1518,31 @@ export const CellEditor: React.FC<CellEditorProps> = ({
               </label>
               <button
                 type="button"
+                data-testid="delete-selected-organ-btn"
                 onClick={handleDeleteSelected}
-                className="flex items-center gap-1 rounded bg-[#6b2121] px-2.5 py-1 text-xs font-semibold text-[#ffd9d4] hover:bg-[#8a2b2b]"
+                className="flex items-center gap-1 rounded bg-[#6b2121] px-2.5 py-1 text-xs font-semibold text-[#ffd9d4] hover:bg-[#8a2b2b] cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Удалить
               </button>
+              {selectedSwapOptions.length > 0 && (
+                <div className="w-full flex flex-wrap items-center justify-center gap-1.5 border-t border-[#74d4d6]/15 pt-2">
+                  <span className="text-[11px] text-[#9ec7ca]">Заменить на:</span>
+                  {selectedSwapOptions.map((opt) => (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      data-testid={`swap-organ-${opt.type}`}
+                      onClick={() => handleSwapSelectedType(opt.type)}
+                      className="rounded border border-[#74d4d6]/30 bg-[#0f3444] px-2 py-0.5 text-[11px] font-semibold text-[#d2fcf5] hover:bg-[#184b61] cursor-pointer"
+                    >
+                      {opt.name}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="w-full text-center text-[11px] text-[#92bcc1]">
-                Крупнее орган = выше урон и цена ДНК, но больше масса и ниже скорость
+                Крупнее орган = выше урон и цена ДНК, но больше масса и ниже скорость · Del удаляет выбранное
               </div>
             </div>
           )}

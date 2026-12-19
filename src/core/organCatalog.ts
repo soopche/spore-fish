@@ -1059,3 +1059,143 @@ export function removeOrganWithRefund(
 
   return { organs: remaining, dnaRefunded: refund };
 }
+
+/**
+ * Swaps an existing organ (and its mirror pair when symmetry is enabled) into another organ type
+ * while keeping its exact position, angle, and scale — charging or refunding the exact DNA delta.
+ */
+export function swapOrganTypeWithDnaDelta(
+  organs: AttachedOrgan[],
+  organId: string,
+  nextType: OrganType,
+  symmetry: boolean,
+  availableDna: number
+): { organs: AttachedOrgan[]; dnaDelta: number; error?: string } {
+  const target = organs.find((o) => o.id === organId);
+  if (!target) return { organs, dnaDelta: 0 };
+  if (target.type === nextType) return { organs, dnaDelta: 0 };
+  if (!ORGAN_CATALOG[nextType]) return { organs, dnaDelta: 0, error: 'Неизвестный орган' };
+
+  const ids = new Set<string>([target.id]);
+  if (symmetry && target.mirrorId) {
+    ids.add(target.mirrorId);
+  }
+
+  let oldCost = 0;
+  let newCost = 0;
+  for (const o of organs) {
+    if (ids.has(o.id)) {
+      oldCost += getScaledOrganDnaCost(o.type, o.scale);
+      newCost += getScaledOrganDnaCost(nextType, o.scale);
+    }
+  }
+
+  const dnaDelta = newCost - oldCost;
+  if (dnaDelta > availableDna) {
+    return {
+      organs,
+      dnaDelta: 0,
+      error: `Недостаточно ДНК для замены (нужно ещё ${dnaDelta})`,
+    };
+  }
+
+  return {
+    organs: organs.map((o) => (ids.has(o.id) ? { ...o, type: nextType } : o)),
+    dnaDelta,
+  };
+}
+
+/**
+ * Converts implicit Stage 6–8 fish/amphibian limbs into real editable AttachedOrgans on the player's
+ * morphology (if not already customized/removed) and sets morphStyle.autoLimbs = false so deleting
+ * limbs in the editor removes them permanently instead of falling back to hardcoded ghost limbs.
+ */
+export function materializeStageEvolutionLimbs(
+  morphology: CellMorphology,
+  sizeTier: number
+): CellMorphology {
+  if (sizeTier < 6) return morphology;
+
+  const existingStyle = morphology.morphStyle ?? {};
+  const nextStyle = {
+    ...existingStyle,
+    tailFinStyle: existingStyle.tailFinStyle ?? 'fish',
+    snoutStyle: existingStyle.snoutStyle ?? (sizeTier >= 8 ? 'amphibian' : 'none'),
+    snoutScale: existingStyle.snoutScale ?? 1.0,
+    showScales: existingStyle.showScales ?? true,
+    autoLimbs: false,
+  };
+
+  // If the player already explicitly customized or disabled auto limbs, preserve their organs as-is
+  if (existingStyle.autoLimbs === false) {
+    return {
+      ...morphology,
+      morphStyle: nextStyle,
+    };
+  }
+
+  const nextOrgans = morphology.organs.map((o) => ({ ...o }));
+  const hasFrontLimb = nextOrgans.some(
+    (o) => o.type === 'pectoral_fin' || o.type === 'claw_arm' || o.type === 'grab_hand'
+  );
+  const hasBackLimb = nextOrgans.some(
+    (o) => o.type === 'webbed_leg' || o.type === 'amphib_leg'
+  );
+
+  if (!hasFrontLimb) {
+    const frontType: OrganType = sizeTier >= 7 ? 'claw_arm' : 'pectoral_fin';
+    const lx = sizeTier >= 7 ? 0.34 : 0.22;
+    const ly = 0.84;
+    const ang = sizeTier >= 7 ? 0.85 : 1.05;
+    nextOrgans.push(
+      {
+        id: `evo_front_l_${sizeTier}`,
+        type: frontType,
+        localX: lx,
+        localY: -ly,
+        angle: -ang,
+        scale: 1.0,
+        mirrorId: `evo_front_r_${sizeTier}`,
+      },
+      {
+        id: `evo_front_r_${sizeTier}`,
+        type: frontType,
+        localX: lx,
+        localY: ly,
+        angle: ang,
+        scale: 1.0,
+        mirrorId: `evo_front_l_${sizeTier}`,
+      }
+    );
+  }
+
+  if (sizeTier >= 8 && !hasBackLimb) {
+    nextOrgans.push(
+      {
+        id: `evo_back_l_${sizeTier}`,
+        type: 'amphib_leg',
+        localX: -0.34,
+        localY: -0.82,
+        angle: -2.05,
+        scale: 1.0,
+        mirrorId: `evo_back_r_${sizeTier}`,
+      },
+      {
+        id: `evo_back_r_${sizeTier}`,
+        type: 'amphib_leg',
+        localX: -0.34,
+        localY: 0.82,
+        angle: 2.05,
+        scale: 1.0,
+        mirrorId: `evo_back_l_${sizeTier}`,
+      }
+    );
+  }
+
+  return {
+    ...morphology,
+    organs: nextOrgans,
+    morphStyle: nextStyle,
+  };
+}
+

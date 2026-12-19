@@ -110,6 +110,23 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
   const hasProtoArms = morphStage === 'fish_arms' || morphStage === 'amphibian_snout';
   const hasAmphibSnoutAndLegs = morphStage === 'amphibian_snout';
 
+  const customStyle = morphology.morphStyle;
+  const resolvedTailStyle =
+    customStyle?.tailFinStyle !== undefined
+      ? customStyle.tailFinStyle
+      : isFishOrHigher
+        ? 'fish'
+        : 'none';
+  const resolvedSnoutStyle =
+    customStyle?.snoutStyle !== undefined
+      ? customStyle.snoutStyle
+      : hasAmphibSnoutAndLegs
+        ? 'amphibian'
+        : 'none';
+  const snoutScale = Math.max(0.7, Math.min(1.45, customStyle?.snoutScale ?? 1.0));
+  const allowAutoLimbs = customStyle?.autoLimbs !== false;
+  const showScales = customStyle?.showScales !== false;
+
   const rx = radius * morphology.lengthScale * (isFishOrHigher ? 1.14 : 1);
   const ry = radius * morphology.widthScale * (isFishOrHigher ? 0.9 : 1);
 
@@ -219,112 +236,146 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
     ctx.restore();
   }
 
-  // 1b. Natural Evolutionary Tail Fin & Proto-Limbs for Stages 6 (Proto-Fish) -> 7 (Fish w/ Arms) -> 8 (Amphibian w/ Arms, Legs & Snout)
+  // 1b. Customizable Caudal Tail Fin & Optional Fallback Auto-Limbs (Stages 6–8)
   if (isFishOrHigher) {
-    const tailWag = Math.sin(flagellaPhase * 0.95) * (0.28 + Math.min(0.28, speedRatio * 0.18));
-    // Undulating muscular fish caudal tail fin
-    ctx.save();
-    ctx.translate(-rx * 0.84, 0);
-    ctx.rotate(tailWag);
-    ctx.beginPath();
-    ctx.moveTo(rx * 0.14, -ry * 0.26);
-    ctx.quadraticCurveTo(-rx * 0.36, -ry * 0.16, -rx * 0.72, -ry * 0.68);
-    ctx.quadraticCurveTo(-rx * 0.48, 0, -rx * 0.72, ry * 0.68);
-    ctx.quadraticCurveTo(-rx * 0.36, ry * 0.16, rx * 0.14, ry * 0.26);
-    ctx.closePath();
-    ctx.fillStyle = hexToRgba(morphology.primaryColor, 0.78);
-    ctx.fill();
-    ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
-    ctx.lineWidth = Math.max(2, radius * 0.065);
-    ctx.stroke();
-    // Tail fin rays
-    ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.45);
-    ctx.lineWidth = Math.max(1.2, radius * 0.03);
-    for (const ryMult of [-0.4, -0.18, 0, 0.18, 0.4]) {
-      ctx.beginPath();
-      ctx.moveTo(-rx * 0.05, 0);
-      ctx.lineTo(-rx * 0.6, ry * ryMult);
-      ctx.stroke();
+    if (resolvedTailStyle !== 'none') {
+      const tailWag = Math.sin(flagellaPhase * 0.95) * (0.28 + Math.min(0.28, speedRatio * 0.18));
+      ctx.save();
+      ctx.translate(-rx * 0.84, 0);
+      ctx.rotate(tailWag);
+      if (resolvedTailStyle === 'shark') {
+        // Sharp swept crescent shark tail fin
+        ctx.beginPath();
+        ctx.moveTo(rx * 0.14, -ry * 0.22);
+        ctx.quadraticCurveTo(-rx * 0.34, -ry * 0.24, -rx * 0.88, -ry * 0.86);
+        ctx.quadraticCurveTo(-rx * 0.42, -ry * 0.08, -rx * 0.44, 0);
+        ctx.quadraticCurveTo(-rx * 0.42, ry * 0.08, -rx * 0.72, ry * 0.64);
+        ctx.quadraticCurveTo(-rx * 0.34, ry * 0.18, rx * 0.14, ry * 0.22);
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(morphology.secondaryColor, 0.88);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.9);
+        ctx.lineWidth = Math.max(2, radius * 0.065);
+        ctx.stroke();
+      } else if (resolvedTailStyle === 'amphibian') {
+        // Long sinuous newt/amphibian paddle tail crest
+        ctx.beginPath();
+        ctx.moveTo(rx * 0.18, -ry * 0.28);
+        ctx.quadraticCurveTo(-rx * 0.42, -ry * 0.42, -rx * 0.96, 0);
+        ctx.quadraticCurveTo(-rx * 0.42, ry * 0.42, rx * 0.18, ry * 0.28);
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(morphology.primaryColor, 0.84);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
+        ctx.lineWidth = Math.max(2, radius * 0.06);
+        ctx.stroke();
+        // Central tail spine
+        ctx.beginPath();
+        ctx.moveTo(rx * 0.1, 0);
+        ctx.lineTo(-rx * 0.82, 0);
+        ctx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.6);
+        ctx.lineWidth = Math.max(1.8, radius * 0.06);
+        ctx.stroke();
+      } else {
+        // Classic undulating muscular fish caudal tail fin
+        ctx.beginPath();
+        ctx.moveTo(rx * 0.14, -ry * 0.26);
+        ctx.quadraticCurveTo(-rx * 0.36, -ry * 0.16, -rx * 0.72, -ry * 0.68);
+        ctx.quadraticCurveTo(-rx * 0.48, 0, -rx * 0.72, ry * 0.68);
+        ctx.quadraticCurveTo(-rx * 0.36, ry * 0.16, rx * 0.14, ry * 0.26);
+        ctx.closePath();
+        ctx.fillStyle = hexToRgba(morphology.primaryColor, 0.78);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
+        ctx.lineWidth = Math.max(2, radius * 0.065);
+        ctx.stroke();
+        // Tail fin rays
+        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.45);
+        ctx.lineWidth = Math.max(1.2, radius * 0.03);
+        for (const ryMult of [-0.4, -0.18, 0, 0.18, 0.4]) {
+          ctx.beginPath();
+          ctx.moveTo(-rx * 0.05, 0);
+          ctx.lineTo(-rx * 0.6, ry * ryMult);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
-    ctx.restore();
 
-    // Natural side fins at Stage 6 if player hasn't placed custom fins yet
-    const hasCustomFrontLimb = morphology.organs.some(
-      (o) => o.type === 'pectoral_fin' || o.type === 'claw_arm' || o.type === 'grab_hand'
-    );
-    const hasCustomBackLimb = morphology.organs.some(
-      (o) => o.type === 'webbed_leg' || o.type === 'amphib_leg'
-    );
+    // Fallback evolutionary limbs ONLY when allowAutoLimbs is true (NPCs or un-materialized legacy saves)
+    if (allowAutoLimbs) {
+      const hasCustomFrontLimb = morphology.organs.some(
+        (o) => o.type === 'pectoral_fin' || o.type === 'claw_arm' || o.type === 'grab_hand'
+      );
+      const hasCustomBackLimb = morphology.organs.some(
+        (o) => o.type === 'webbed_leg' || o.type === 'amphib_leg'
+      );
 
-    if (!hasCustomFrontLimb) {
-      const stroke = Math.sin(time * (5.5 + speedRatio * 4.2)) * 0.28;
-      for (const dir of [-1, 1]) {
-        ctx.save();
-        ctx.translate(rx * 0.24, dir * ry * 0.78);
-        ctx.rotate(dir * (0.45 + stroke * dir));
-        if (hasProtoArms) {
-          // Stage 7-8 articulated proto-arm with 3 digits!
+      if (!hasCustomFrontLimb) {
+        const stroke = Math.sin(time * (5.5 + speedRatio * 4.2)) * 0.28;
+        for (const dir of [-1, 1]) {
+          ctx.save();
+          ctx.translate(rx * 0.24, dir * ry * 0.78);
+          ctx.rotate(dir * (0.45 + stroke * dir));
+          if (hasProtoArms) {
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(rx * 0.16, dir * ry * 0.36);
+            ctx.lineTo(rx * 0.42, dir * ry * 0.44);
+            ctx.strokeStyle = morphology.secondaryColor;
+            ctx.lineWidth = Math.max(4, radius * 0.19);
+            ctx.stroke();
+            ctx.strokeStyle = morphology.primaryColor;
+            ctx.lineWidth = Math.max(2.5, radius * 0.13);
+            ctx.stroke();
+            ctx.strokeStyle = morphology.accentColor;
+            ctx.lineWidth = Math.max(1.5, radius * 0.055);
+            for (const f of [-0.28, 0, 0.28]) {
+              ctx.beginPath();
+              ctx.moveTo(rx * 0.42, dir * ry * 0.44);
+              ctx.lineTo(rx * (0.56 + Math.abs(f) * 0.06), dir * ry * (0.46 + f * 0.48));
+              ctx.stroke();
+            }
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(rx * 0.22, dir * ry * 0.56, -rx * 0.28, dir * ry * 0.62);
+            ctx.quadraticCurveTo(-rx * 0.22, dir * ry * 0.22, -rx * 0.1, 0);
+            ctx.closePath();
+            ctx.fillStyle = hexToRgba(morphology.accentColor, 0.58);
+            ctx.fill();
+            ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
+            ctx.lineWidth = Math.max(1.5, radius * 0.045);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      if (hasAmphibSnoutAndLegs && !hasCustomBackLimb) {
+        const kick = Math.sin(time * (5.2 + speedRatio * 4.5) + Math.PI) * 0.32;
+        for (const dir of [-1, 1]) {
+          ctx.save();
+          ctx.translate(-rx * 0.36, dir * ry * 0.72);
+          ctx.rotate(dir * (0.7 + kick * dir));
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(0, 0);
-          ctx.lineTo(rx * 0.16, dir * ry * 0.36);
-          ctx.lineTo(rx * 0.42, dir * ry * 0.44);
+          ctx.lineTo(-rx * 0.14, dir * ry * 0.38);
+          ctx.lineTo(rx * 0.12, dir * ry * 0.54);
           ctx.strokeStyle = morphology.secondaryColor;
-          ctx.lineWidth = Math.max(4, radius * 0.19);
+          ctx.lineWidth = Math.max(4.5, radius * 0.21);
           ctx.stroke();
           ctx.strokeStyle = morphology.primaryColor;
-          ctx.lineWidth = Math.max(2.5, radius * 0.13);
+          ctx.lineWidth = Math.max(3, radius * 0.14);
           ctx.stroke();
-          // 3 tiny proto-fingers
-          ctx.strokeStyle = morphology.accentColor;
-          ctx.lineWidth = Math.max(1.5, radius * 0.055);
-          for (const f of [-0.28, 0, 0.28]) {
-            ctx.beginPath();
-            ctx.moveTo(rx * 0.42, dir * ry * 0.44);
-            ctx.lineTo(rx * (0.56 + Math.abs(f) * 0.06), dir * ry * (0.46 + f * 0.48));
-            ctx.stroke();
-          }
-        } else {
-          // Stage 6 graceful translucent pectoral fish fin
           ctx.beginPath();
-          ctx.moveTo(0, 0);
-          ctx.quadraticCurveTo(rx * 0.22, dir * ry * 0.56, -rx * 0.28, dir * ry * 0.62);
-          ctx.quadraticCurveTo(-rx * 0.22, dir * ry * 0.22, -rx * 0.1, 0);
-          ctx.closePath();
-          ctx.fillStyle = hexToRgba(morphology.accentColor, 0.58);
+          ctx.ellipse(rx * 0.18, dir * ry * 0.58, radius * 0.16, radius * 0.1, dir * 0.3, 0, Math.PI * 2);
+          ctx.fillStyle = hexToRgba(morphology.accentColor, 0.72);
           ctx.fill();
-          ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
-          ctx.lineWidth = Math.max(1.5, radius * 0.045);
-          ctx.stroke();
+          ctx.restore();
         }
-        ctx.restore();
-      }
-    }
-
-    // Stage 8 natural amphibious hind legs kicking smoothly in water if player hasn't placed custom legs!
-    if (hasAmphibSnoutAndLegs && !hasCustomBackLimb) {
-      const kick = Math.sin(time * (5.2 + speedRatio * 4.5) + Math.PI) * 0.32;
-      for (const dir of [-1, 1]) {
-        ctx.save();
-        ctx.translate(-rx * 0.36, dir * ry * 0.72);
-        ctx.rotate(dir * (0.7 + kick * dir));
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(-rx * 0.14, dir * ry * 0.38);
-        ctx.lineTo(rx * 0.12, dir * ry * 0.54);
-        ctx.strokeStyle = morphology.secondaryColor;
-        ctx.lineWidth = Math.max(4.5, radius * 0.21);
-        ctx.stroke();
-        ctx.strokeStyle = morphology.primaryColor;
-        ctx.lineWidth = Math.max(3, radius * 0.14);
-        ctx.stroke();
-        // Webbed foot pad
-        ctx.beginPath();
-        ctx.ellipse(rx * 0.18, dir * ry * 0.58, radius * 0.16, radius * 0.1, dir * 0.3, 0, Math.PI * 2);
-        ctx.fillStyle = hexToRgba(morphology.accentColor, 0.72);
-        ctx.fill();
-        ctx.restore();
       }
     }
   }
@@ -362,14 +413,26 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
       const harmonic =
         Math.sin(theta * morphology.spineNodes + time * (isSleeping ? 1.4 : 3.1)) * wobbleAmp +
         Math.cos(theta * 2 - time * 2.2) * (wobbleAmp * 0.55);
-      // Streamlined fish/amphibian torso tapering smoothly at tail and shaping a gentle snout at Stage 8!
+      // Streamlined fish/amphibian torso tapering smoothly at tail and shaping custom snout style!
       const cosT = Math.cos(theta);
       let tailTaper = cosT < 0 ? 1 + cosT * (isFishOrHigher ? 0.34 : 0.08) : 1;
       let snoutPush = 1;
-      if (hasAmphibSnoutAndLegs && cosT > 0.52) {
-        const snoutFactor = (cosT - 0.52) / 0.48;
-        snoutPush = 1 + snoutFactor * 0.16;
-        tailTaper *= 1 - snoutFactor * 0.18;
+      if (isFishOrHigher && resolvedSnoutStyle !== 'none' && cosT > 0.45) {
+        const snoutFactor = (cosT - 0.45) / 0.55;
+        if (resolvedSnoutStyle === 'predator') {
+          snoutPush = 1 + snoutFactor * 0.28 * snoutScale;
+          tailTaper *= 1 - snoutFactor * 0.3;
+        } else if (resolvedSnoutStyle === 'beak') {
+          snoutPush = 1 + snoutFactor * 0.24 * snoutScale;
+          tailTaper *= 1 - snoutFactor * 0.38;
+        } else if (resolvedSnoutStyle === 'broad') {
+          snoutPush = 1 + snoutFactor * 0.12 * snoutScale;
+          tailTaper *= 1 + snoutFactor * 0.08;
+        } else {
+          // 'amphibian' classic sculpted snout
+          snoutPush = 1 + snoutFactor * 0.18 * snoutScale;
+          tailTaper *= 1 - snoutFactor * 0.18;
+        }
       } else if (isFishOrHigher && cosT > 0.4) {
         tailTaper *= 1 - ((cosT - 0.4) / 0.6) * 0.14;
       }
@@ -452,7 +515,7 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
       targetCtx.stroke();
     }
 
-    if (isFishOrHigher) {
+    if (isFishOrHigher && showScales) {
       // Vertebral dorsal ridge + subtle fish/amphibian scales & gill slits!
       targetCtx.strokeStyle = hexToRgba(morphology.accentColor, 0.48);
       targetCtx.lineWidth = Math.max(2.4, radius * 0.08);
@@ -486,7 +549,7 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
           }
         }
       }
-    } else {
+    } else if (!isFishOrHigher) {
       // Translucent nucleus & cytoplasmic vacuoles for Strata 1-5 cell form
       const nucleusPulse = 1 + Math.sin(time * 2.8) * 0.06;
       targetCtx.beginPath();
@@ -516,31 +579,94 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
       }
     }
 
-    // Stage 8 expressive proto-animal snout / face ("мордочка") with nostrils & subtle smile/jaw line!
-    if (hasAmphibSnoutAndLegs) {
-      // Sculpted protruding muzzle highlight + cheek pads
-      targetCtx.fillStyle = hexToRgba(morphology.accentColor, 0.34);
-      targetCtx.beginPath();
-      targetCtx.ellipse(rx * 0.68, 0, rx * 0.38, ry * 0.44, 0, 0, Math.PI * 2);
-      targetCtx.fill();
+    // Stage 6–8 customizable snout / muzzle ("мордочка") — 4 distinct styles or completely hidden ('none')!
+    if (isFishOrHigher && resolvedSnoutStyle !== 'none') {
+      const sn = snoutScale;
+      if (resolvedSnoutStyle === 'predator') {
+        // Sleek elongated predatory snout with angular bridge & narrow nostrils
+        targetCtx.fillStyle = hexToRgba(morphology.secondaryColor, 0.32);
+        targetCtx.beginPath();
+        targetCtx.moveTo(rx * 0.42, -ry * 0.42);
+        targetCtx.quadraticCurveTo(rx * (0.86 + 0.14 * sn), -ry * 0.22, rx * (1.06 + 0.16 * sn), 0);
+        targetCtx.quadraticCurveTo(rx * (0.86 + 0.14 * sn), ry * 0.22, rx * 0.42, ry * 0.42);
+        targetCtx.closePath();
+        targetCtx.fill();
 
-      // Clearly visible paired nostrils flanking the snout bridge (never hidden by front mouth!)
-      for (const dir of [-1, 1]) {
-        targetCtx.fillStyle = hexToRgba(morphology.secondaryColor, 0.55);
+        for (const dir of [-1, 1]) {
+          targetCtx.fillStyle = '#071c22';
+          targetCtx.beginPath();
+          targetCtx.ellipse(rx * (0.84 + 0.08 * sn), dir * ry * 0.18, radius * 0.085 * sn, radius * 0.032, dir * 0.2, 0, Math.PI * 2);
+          targetCtx.fill();
+        }
+        targetCtx.strokeStyle = hexToRgba(morphology.accentColor, 0.62);
+        targetCtx.lineWidth = Math.max(1.6, radius * 0.042);
         targetCtx.beginPath();
-        targetCtx.ellipse(rx * 0.76, dir * ry * 0.28, radius * 0.095, radius * 0.062, dir * 0.32, 0, Math.PI * 2);
-        targetCtx.fill();
-        targetCtx.fillStyle = '#071c22';
+        targetCtx.moveTo(rx * 0.48, 0);
+        targetCtx.lineTo(rx * (0.98 + 0.12 * sn), 0);
+        targetCtx.stroke();
+      } else if (resolvedSnoutStyle === 'beak') {
+        // Armored chitin beak / rostrum shield
+        targetCtx.fillStyle = hexToRgba('#f2dfb8', 0.42);
         targetCtx.beginPath();
-        targetCtx.ellipse(rx * 0.78, dir * ry * 0.27, radius * 0.062, radius * 0.038, dir * 0.32, 0, Math.PI * 2);
+        targetCtx.moveTo(rx * 0.54, -ry * 0.36);
+        targetCtx.lineTo(rx * (1.06 + 0.14 * sn), 0);
+        targetCtx.lineTo(rx * 0.54, ry * 0.36);
+        targetCtx.quadraticCurveTo(rx * 0.68, 0, rx * 0.54, -ry * 0.36);
+        targetCtx.closePath();
         targetCtx.fill();
+        targetCtx.strokeStyle = hexToRgba('#ffe9bf', 0.72);
+        targetCtx.lineWidth = Math.max(1.8, radius * 0.048);
+        targetCtx.stroke();
+        for (const dir of [-1, 1]) {
+          targetCtx.fillStyle = '#1b1610';
+          targetCtx.beginPath();
+          targetCtx.arc(rx * (0.76 + 0.06 * sn), dir * ry * 0.14, radius * 0.042 * sn, 0, Math.PI * 2);
+          targetCtx.fill();
+        }
+      } else if (resolvedSnoutStyle === 'broad') {
+        // Wide salamander / frog broad muzzle with wide-set nostrils & cheek pads
+        targetCtx.fillStyle = hexToRgba(morphology.accentColor, 0.38);
+        targetCtx.beginPath();
+        targetCtx.ellipse(rx * (0.64 + 0.05 * sn), 0, rx * 0.4 * sn, ry * 0.58, 0, 0, Math.PI * 2);
+        targetCtx.fill();
+        for (const dir of [-1, 1]) {
+          targetCtx.fillStyle = hexToRgba(morphology.secondaryColor, 0.6);
+          targetCtx.beginPath();
+          targetCtx.arc(rx * (0.78 + 0.05 * sn), dir * ry * 0.36, radius * 0.088 * sn, 0, Math.PI * 2);
+          targetCtx.fill();
+          targetCtx.fillStyle = '#071c22';
+          targetCtx.beginPath();
+          targetCtx.arc(rx * (0.8 + 0.05 * sn), dir * ry * 0.35, radius * 0.052 * sn, 0, Math.PI * 2);
+          targetCtx.fill();
+        }
+        targetCtx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.55);
+        targetCtx.lineWidth = Math.max(1.8, radius * 0.048);
+        targetCtx.beginPath();
+        targetCtx.arc(rx * 0.52, 0, ry * 0.6, -1.15, 1.15);
+        targetCtx.stroke();
+      } else {
+        // Classic 'amphibian' sculpted muzzle highlight + paired nostrils
+        targetCtx.fillStyle = hexToRgba(morphology.accentColor, 0.34);
+        targetCtx.beginPath();
+        targetCtx.ellipse(rx * (0.68 + 0.05 * sn), 0, rx * 0.38 * sn, ry * 0.44, 0, 0, Math.PI * 2);
+        targetCtx.fill();
+
+        for (const dir of [-1, 1]) {
+          targetCtx.fillStyle = hexToRgba(morphology.secondaryColor, 0.55);
+          targetCtx.beginPath();
+          targetCtx.ellipse(rx * (0.76 + 0.05 * sn), dir * ry * 0.28, radius * 0.095 * sn, radius * 0.062 * sn, dir * 0.32, 0, Math.PI * 2);
+          targetCtx.fill();
+          targetCtx.fillStyle = '#071c22';
+          targetCtx.beginPath();
+          targetCtx.ellipse(rx * (0.78 + 0.05 * sn), dir * ry * 0.27, radius * 0.062 * sn, radius * 0.038 * sn, dir * 0.32, 0, Math.PI * 2);
+          targetCtx.fill();
+        }
+        targetCtx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.6);
+        targetCtx.lineWidth = Math.max(1.8, radius * 0.048);
+        targetCtx.beginPath();
+        targetCtx.arc(rx * 0.56, 0, ry * 0.48, -1.02, 1.02);
+        targetCtx.stroke();
       }
-      // Expressive snout brow & cheek contour
-      targetCtx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.6);
-      targetCtx.lineWidth = Math.max(1.8, radius * 0.048);
-      targetCtx.beginPath();
-      targetCtx.arc(rx * 0.56, 0, ry * 0.48, -1.02, 1.02);
-      targetCtx.stroke();
     }
 
     // Top-left glossy highlight

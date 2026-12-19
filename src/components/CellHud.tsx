@@ -1,7 +1,10 @@
 import React from 'react';
 import {
+  Check,
   Compass,
+  Copy,
   Dna,
+  ExternalLink,
   Eye,
   EyeOff,
   HeartHandshake,
@@ -34,7 +37,9 @@ interface CellHudProps {
   onSendPing: () => void;
   onSummonMate: () => void;
   onOpenGalaxy: () => void;
-  onEnterCreatureStage: () => void;
+  stage2Url: string;
+  onLaunchStage2: (anchorEl: HTMLAnchorElement) => void;
+  onCopyStage2Dna: () => Promise<boolean>;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
   onCycleFocus: () => void;
@@ -73,7 +78,9 @@ export const CellHud: React.FC<CellHudProps> = ({
   onSendPing,
   onSummonMate,
   onOpenGalaxy,
-  onEnterCreatureStage,
+  stage2Url,
+  onLaunchStage2,
+  onCopyStage2Dna,
   onToggleMute,
   onToggleFullscreen,
   onCycleFocus,
@@ -86,6 +93,17 @@ export const CellHud: React.FC<CellHudProps> = ({
   onToggleSleep,
   onToggleSurface,
 }) => {
+  const [dnaCopied, setDnaCopied] = React.useState(false);
+
+  const handleCopyClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.blur();
+    const ok = await onCopyStage2Dna();
+    if (ok) {
+      setDnaCopied(true);
+      window.setTimeout(() => setDnaCopied(false), 2200);
+    }
+  };
+
   const hpRatio = Math.max(0, Math.min(1, hud.hp / Math.max(1, hud.maxHp)));
   const trailRatio = Math.max(hpRatio, Math.min(1, hud.trailingHp / Math.max(1, hud.maxHp)));
   const energyRatio = Math.max(0, Math.min(1, hud.energy / Math.max(1, hud.maxEnergy)));
@@ -691,7 +709,9 @@ export const CellHud: React.FC<CellHudProps> = ({
                     ? hud.isSurfaced
                       ? 'Нырнуть'
                       : 'Всплыть / Уворот'
-                    : 'Уворот (1с)'
+                    : hud.isDodging
+                      ? 'Над водой'
+                      : 'Всплыть / Уворот'
                 }
                 cooldownRatio={hud.dodgeCooldownRatio}
                 unlocked={true}
@@ -718,23 +738,49 @@ export const CellHud: React.FC<CellHudProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
                     <span className="font-mono-num font-bold text-[#ffe38a]" data-testid="hud-evo-pct">
                       {Math.round(hud.evolutionProgress)}%
                     </span>
                     {hud.readyForLand && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={(e) => {
-                          e.currentTarget.blur();
-                          onEnterCreatureStage();
-                        }}
-                        className="pointer-events-auto flex items-center gap-1 rounded-md bg-[#e8b948] px-2.5 py-1 text-[11px] font-bold text-[#05161f] hover:bg-[#f5cb6e] whitespace-nowrap cursor-pointer"
-                      >
-                        <Sparkles className="h-3 w-3" />
-                        Выйти на сушу
-                      </button>
+                      <>
+                        <a
+                          href={stage2Url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          tabIndex={-1}
+                          data-testid="hud-stage2-link"
+                          onClick={(e) => {
+                            e.currentTarget.blur();
+                            onLaunchStage2(e.currentTarget);
+                          }}
+                          className="pointer-events-auto flex items-center gap-1 rounded-md bg-[#e8b948] px-2.5 py-1 text-[11px] font-bold text-[#05161f] hover:bg-[#f5cb6e] whitespace-nowrap cursor-pointer"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Выйти на сушу (Этап 2)
+                          <ExternalLink className="h-2.5 w-2.5 opacity-80" />
+                        </a>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          data-testid="hud-copy-dna-btn"
+                          onClick={handleCopyClick}
+                          title="Скопировать состояние вида в формате JSON для ручного переноса на Этап 2"
+                          className="pointer-events-auto flex items-center gap-1 rounded-md border border-[#ffe38a]/40 bg-[#0c2c3b] px-2 py-1 text-[11px] font-semibold text-[#ffe8a3] hover:bg-[#144257] whitespace-nowrap cursor-pointer"
+                        >
+                          {dnaCopied ? (
+                            <>
+                              <Check className="h-3 w-3 text-[#7bf1d8]" />
+                              Скопировано!
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Скопировать код ДНК (JSON)
+                            </>
+                          )}
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

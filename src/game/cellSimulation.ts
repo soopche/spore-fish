@@ -10,6 +10,7 @@ import {
   computeCellStats,
   DISCOVERABLE_ORGANS,
   isOrganAllowedAtStratum,
+  materializeStageEvolutionLimbs,
   ORGAN_CATALOG,
 } from '../core/organCatalog';
 import type {
@@ -3989,16 +3990,26 @@ export class CellSimulation {
       const spec = getSizeTierForBiomass(this.progress.biomass);
       soundEngine.playStratumAscent();
 
-      // Auto-unlock signature limb organ as organism morphs on Stages 6 -> 7 -> 8!
-      const morphAutoUnlock: Partial<Record<number, OrganType>> = {
-        6: 'pectoral_fin',
-        7: 'claw_arm',
-        8: 'amphib_leg',
+      // Auto-unlock signature limb variants as organism morphs on Stages 6 -> 7 -> 8 so player can swap/customize freely!
+      const morphAutoUnlocks: Partial<Record<number, OrganType[]>> = {
+        6: ['pectoral_fin'],
+        7: ['claw_arm', 'grab_hand', 'webbed_leg'],
+        8: ['amphib_leg', 'webbed_leg', 'grab_hand'],
       };
-      const autoOrgan = morphAutoUnlock[spec.tier];
-      if (autoOrgan && !this.progress.unlockedOrgans.includes(autoOrgan)) {
-        this.progress.unlockedOrgans.push(autoOrgan);
-        this.callbacks.onOrganUnlocked(autoOrgan, ORGAN_CATALOG[autoOrgan].name);
+      const autoOrgans = morphAutoUnlocks[spec.tier] ?? [];
+      for (const autoOrgan of autoOrgans) {
+        if (!this.progress.unlockedOrgans.includes(autoOrgan)) {
+          this.progress.unlockedOrgans.push(autoOrgan);
+          this.callbacks.onOrganUnlocked(autoOrgan, ORGAN_CATALOG[autoOrgan].name);
+        }
+      }
+
+      // Materialize evolutionary limbs/snout/tail into real editable & deletable morphology parts!
+      if (spec.tier >= 6) {
+        const evolved = materializeStageEvolutionLimbs(this.morphology, spec.tier);
+        this.morphology = evolved;
+        this.syncPlayerMetrics(false);
+        this.callbacks.onMorphologyMutated?.(evolved);
       }
 
       if (spec.tier === 6) {

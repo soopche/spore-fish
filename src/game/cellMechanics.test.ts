@@ -317,7 +317,7 @@ test('giant ecosystem gradation enforces 1 rare slow mega-titan, 3 x5 giants, 2 
 });
 
 test('25% faster progression starts tiny, slow, and weak; extra flagella at Tier 1 hit stratum speed cap while ascending strata + gene upgrades scale gradually', () => {
-  assert.equal(MAX_CELL_BIOMASS, 27000);
+  assert.equal(MAX_CELL_BIOMASS, 37800);
   assert.equal(computeRadiusFromBiomass(0), 11);
 
   const starter = createStarterMorphology();

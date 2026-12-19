@@ -249,7 +249,7 @@ export function evaluateStripShelterStatus(
   avgIntegrityPct: number;
   underAttack: boolean;
 } {
-  const checkRange = Math.max(120, playerRadius * 5.2);
+  const checkRange = Math.max(165, playerRadius * 6.2);
   let nearbyCount = 0;
   let totalHp = 0;
   let totalMaxHp = 0;

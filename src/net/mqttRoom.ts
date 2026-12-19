@@ -5,7 +5,7 @@ export const MQTT_TOPIC_PREFIX = 'artur-spore-cell-coop-v1';
 export const DEFAULT_PRIMARY_BROKER = 'wss://broker.emqx.io:8084/mqtt';
 export const DEFAULT_FALLBACK_BROKER = 'wss://broker.hivemq.com:8884/mqtt';
 export const PRIMARY_CONNECT_TIMEOUT_MS = 5000;
-export const STATE_PUBLISH_MIN_INTERVAL_MS = 74; // ~13.5 Hz (12-15 Hz target for public broker & Android)
+export const STATE_PUBLISH_MIN_INTERVAL_MS = 52; // ~19 Hz responsive co-op movement with compact delta packets
 export const MAX_ROOM_PLAYERS = 4;
 export const PEER_STALE_TIMEOUT_MS = 11000;
 
@@ -49,7 +49,7 @@ export interface MqttPlayerState {
   biteAnim: number;
   isDashing: boolean;
   stage2Ready?: boolean;
-  parts: CompactPartState[];
+  parts?: CompactPartState[];
   morphology?: CellMorphology;
   updatedAt: number;
 }
@@ -82,13 +82,25 @@ export interface MqttWorldNpcItem {
   bossTitle?: string;
 }
 
+export interface MqttWorldShelterStrip {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+  length: number;
+  thickness: number;
+  hp: number;
+  maxHp: number;
+}
+
 export interface MqttWorldSnapshot {
   hostId: string;
   seq: number;
   timestamp: number;
   dayTime: number;
-  foods: MqttWorldFoodItem[];
+  foods?: MqttWorldFoodItem[];
   npcs: MqttWorldNpcItem[];
+  shelters?: MqttWorldShelterStrip[];
 }
 
 export type MqttRoomEvent =
@@ -163,6 +175,19 @@ export type MqttRoomEvent =
       type: 'join_request';
       playerId: string;
       name: string;
+    }
+  | {
+      type: 'shelter_place';
+      playerId: string;
+      playerName: string;
+      strip: MqttWorldShelterStrip;
+    }
+  | {
+      type: 'shelter_damage';
+      stripId: string;
+      hp: number;
+      broken: boolean;
+      fromId: string;
     }
   | {
       type: 'leave';
@@ -312,6 +337,75 @@ export function lerpNumber(from: number, to: number, t: number): number {
   return from + (to - from) * clamped;
 }
 
+/** Velocity-based dead-reckoning helper with clamped lead horizon to mask network jitter */
+export function extrapolatePosition(
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  leadSec: number,
+  maxLeadSec = 0.16
+): { x: number; y: number } {
+  const clampedLead = Math.max(0, Math.min(maxLeadSec, leadSec));
+  return {
+    x: x + vx * clampedLead,
+    y: y + vy * clampedLead,
+  };
+}
+
+/**
+ * Reconciles a client's local shelter strips with Host's authoritative snapshot,
+ * preserving strips newly placed by this client within `graceMs` so they never flicker
+ * before Host receives `shelter_place` and echoes them in the next snapshot.
+ */
+export function reconcileSharedShelters<T extends MqttWorldShelterStrip>(
+  localStrips: T[],
+  hostStrips: MqttWorldShelterStrip[],
+  localPlacedAt: Map<string, number>,
+  nowMs: number,
+  graceMs = 4500,
+  createFromRemote?: (s: MqttWorldShelterStrip) => T
+): T[] {
+  const localById = new Map<string, T>();
+  for (const s of localStrips) {
+    localById.set(s.id, s);
+  }
+
+  const hostIds = new Set<string>();
+  const merged: T[] = [];
+
+  for (const remote of hostStrips) {
+    if (remote.hp <= 0) continue;
+    hostIds.add(remote.id);
+    const existing = localById.get(remote.id);
+    if (existing) {
+      existing.x = remote.x;
+      existing.y = remote.y;
+      existing.angle = remote.angle;
+      existing.length = remote.length;
+      existing.thickness = remote.thickness;
+      existing.hp = Math.min(existing.hp, remote.hp);
+      existing.maxHp = remote.maxHp;
+      if (existing.hp > 0) merged.push(existing);
+    } else if (createFromRemote) {
+      merged.push(createFromRemote(remote));
+    } else {
+      merged.push({ ...remote } as T);
+    }
+  }
+
+  // Keep recently placed local strips until Host includes them
+  for (const local of localStrips) {
+    if (local.hp <= 0 || hostIds.has(local.id)) continue;
+    const placedTs = localPlacedAt.get(local.id);
+    if (placedTs !== undefined && nowMs - placedTs <= graceMs) {
+      merged.push(local);
+    }
+  }
+
+  return merged.slice(-96);
+}
+
 function createUniqueClientId(roomCode: string, selfPlayerId: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `artur_spore_${roomCode}_${selfPlayerId.slice(-6)}_${rand}`;
@@ -410,6 +504,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       const prev = peers.get(incoming.playerId);
       const merged: MqttPlayerState = {
         ...incoming,
+        parts: incoming.parts ?? prev?.parts ?? [],
         morphology: incoming.morphology ?? prev?.morphology,
         stage2Ready: incoming.stage2Ready ?? prev?.stage2Ready,
         updatedAt: Date.now(),
@@ -422,7 +517,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
         prev.inEditor !== merged.inEditor ||
         prev.alive !== merged.alive ||
         prev.sizeTier !== merged.sizeTier ||
-        Math.abs(prev.hp - merged.hp) >= 3;
+        Math.abs(prev.hp - merged.hp) >= 8;
 
       peers.set(incoming.playerId, merged);
       options.onPeersChange(Array.from(peers.values()));

@@ -2,6 +2,7 @@ import type {
   MqttPlayerState,
   MqttWorldFoodItem,
   MqttWorldNpcItem,
+  MqttWorldShelterStrip,
   MqttWorldSnapshot,
 } from '../net/mqttRoom';
 import {
@@ -234,6 +235,7 @@ interface NpcMicrobe {
   netTargetX?: number;
   netTargetY?: number;
   netTargetAngle?: number;
+  netUpdatedAt?: number;
 }
 
 interface SeverDebris {
@@ -398,6 +400,8 @@ export interface SimulationCallbacks {
   onCoopKillAssist?: (dnaBonus: number) => void;
   onCoopEatFood?: (foodId: number, kind: 'plant' | 'meat', dnaValue: number, biomassValue: number) => void;
   onCoopHitNpc?: (targetId: number, dmg: number) => void;
+  onCoopShelterPlace?: (strip: MqttWorldShelterStrip) => void;
+  onCoopShelterDamage?: (stripId: string, hp: number, broken: boolean) => void;
   onPlayerDefeated: (summary: {
     dna: number;
     biomass: number;
@@ -809,6 +813,8 @@ export class CellSimulation {
   private caves: CoralCave[] = [];
   private ediblePlants: EdiblePlant[] = [];
   private shelterStrips: ShelterStrip[] = [];
+  private stripUidPrefix = Math.random().toString(36).slice(2, 6);
+  private localPlacedStripAt = new Map<string, number>();
   private buildMode = false;
   private buildStripAngleOffset = 0;
   private defeatedBossTiers = new Set<number>();
@@ -836,6 +842,8 @@ export class CellSimulation {
       renderX: number;
       renderY: number;
       renderAngle: number;
+      lastNetAt: number;
+      partsSig: string;
       morphology: CellMorphology;
     }
   >();
@@ -962,27 +970,79 @@ export class CellSimulation {
         npc.netTargetX = undefined;
         npc.netTargetY = undefined;
         npc.netTargetAngle = undefined;
+        npc.netUpdatedAt = undefined;
       }
     }
   }
 
   public setCoopPeers(peers: MqttPlayerState[]): void {
     this.coopPeers = peers;
+    const now = Date.now();
     const activeIds = new Set<string>();
     for (const peer of peers) {
       activeIds.add(peer.playerId);
       const existing = this.coopPeerRenderMap.get(peer.playerId);
-      const rebuiltMorph: CellMorphology = peer.morphology
-        ? {
-            ...peer.morphology,
-            speciesName: peer.name || peer.morphology.speciesName,
-            primaryColor: peer.color || peer.morphology.primaryColor,
-          }
-        : existing?.morphology
-          ? {
+      const nextPartsSig =
+        peer.parts && peer.parts.length > 0
+          ? peer.parts
+              .map((pt) => `${pt.type}:${pt.localX}:${pt.localY}:${pt.angle}:${pt.scale}`)
+              .join('|')
+          : '';
+
+      if (existing) {
+        const metaChanged =
+          Boolean(peer.morphology) ||
+          (nextPartsSig.length > 0 && nextPartsSig !== existing.partsSig) ||
+          existing.morphology.speciesName !== (peer.name || existing.morphology.speciesName) ||
+          existing.morphology.primaryColor !== (peer.color || existing.morphology.primaryColor);
+
+        if (metaChanged) {
+          if (peer.morphology) {
+            existing.morphology = {
+              ...peer.morphology,
+              speciesName: peer.name || peer.morphology.speciesName,
+              primaryColor: peer.color || peer.morphology.primaryColor,
+            };
+          } else if (nextPartsSig.length > 0 && nextPartsSig !== existing.partsSig) {
+            existing.morphology = {
               ...existing.morphology,
               speciesName: peer.name || existing.morphology.speciesName,
               primaryColor: peer.color || existing.morphology.primaryColor,
+              organs: (peer.parts ?? []).map((pt, idx) => ({
+                id: `peer_${peer.playerId}_${idx}`,
+                type: pt.type,
+                localX: pt.localX,
+                localY: pt.localY,
+                angle: pt.angle,
+                scale: pt.scale,
+              })),
+            };
+          } else {
+            existing.morphology = {
+              ...existing.morphology,
+              speciesName: peer.name || existing.morphology.speciesName,
+              primaryColor: peer.color || existing.morphology.primaryColor,
+            };
+          }
+          if (nextPartsSig.length > 0) {
+            existing.partsSig = nextPartsSig;
+          }
+        }
+
+        if (
+          existing.peer.updatedAt !== peer.updatedAt ||
+          existing.peer.x !== peer.x ||
+          existing.peer.y !== peer.y
+        ) {
+          existing.lastNetAt = now;
+        }
+        existing.peer = peer;
+      } else {
+        const initialMorph: CellMorphology = peer.morphology
+          ? {
+              ...peer.morphology,
+              speciesName: peer.name || peer.morphology.speciesName,
+              primaryColor: peer.color || peer.morphology.primaryColor,
             }
           : {
               speciesName: peer.name || 'Союзник',
@@ -1002,16 +1062,14 @@ export class CellSimulation {
                 scale: pt.scale,
               })),
             };
-      if (existing) {
-        existing.peer = peer;
-        existing.morphology = rebuiltMorph;
-      } else {
         this.coopPeerRenderMap.set(peer.playerId, {
           peer,
           renderX: peer.x,
           renderY: peer.y,
           renderAngle: peer.angle,
-          morphology: rebuiltMorph,
+          lastNetAt: now,
+          partsSig: nextPartsSig,
+          morphology: initialMorph,
         });
       }
     }
@@ -1043,27 +1101,24 @@ export class CellSimulation {
     };
   }
 
-  /** Host exports live authoritative food & enemy snapshot for MQTT clients (~1–1.5s interval + on join) */
-  public exportWorldSnapshot(seq: number): Omit<MqttWorldSnapshot, 'hostId' | 'timestamp'> {
-    const px = this.player.x;
-    const py = this.player.y;
-    const foods: MqttWorldFoodItem[] = this.nutrients
-      .slice()
-      .sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))
-      .slice(0, 68)
-      .map((n) => ({
-        id: n.id,
-        x: Math.round(n.x),
-        y: Math.round(n.y),
-        kind: n.kind,
-        radius: Number(n.radius.toFixed(1)),
-        dnaValue: n.dnaValue,
-        biomassValue: n.biomassValue,
-      }));
+  /** Minimum squared distance from a world point to Host or any connected co-op teammate */
+  private minSqDistToCoopPlayers(x: number, y: number): number {
+    let best = (x - this.player.x) ** 2 + (y - this.player.y) ** 2;
+    for (const peer of this.coopPeers) {
+      const d = (x - peer.x) ** 2 + (y - peer.y) ** 2;
+      if (d < best) best = d;
+    }
+    return best;
+  }
 
-    const npcs: MqttWorldNpcItem[] = this.npcs
+  private collectSyncedNpcs(): MqttWorldNpcItem[] {
+    return this.npcs
       .filter((n) => n.koTimer <= 0 && n.archetype !== 'mate_cell')
-      .slice(0, 28)
+      .sort(
+        (a, b) =>
+          this.minSqDistToCoopPlayers(a.x, a.y) - this.minSqDistToCoopPlayers(b.x, b.y)
+      )
+      .slice(0, 26)
       .map((n) => ({
         id: n.id,
         archetype: n.archetype,
@@ -1081,52 +1136,101 @@ export class CellSimulation {
         bossName: n.bossName,
         bossTitle: n.bossTitle,
       }));
+  }
+
+  /** Fast lightweight 5 Hz NPC-only snapshot so co-op clients see smooth enemy motion without lag */
+  public exportNpcSyncSnapshot(seq: number): Omit<MqttWorldSnapshot, 'hostId' | 'timestamp'> {
+    return {
+      seq,
+      dayTime: Number(this.dayTime.toFixed(4)),
+      npcs: this.collectSyncedNpcs(),
+    };
+  }
+
+  /** Host exports live authoritative food, enemy & shelter snapshot for MQTT clients (~1.1s interval + on join) */
+  public exportWorldSnapshot(seq: number): Omit<MqttWorldSnapshot, 'hostId' | 'timestamp'> {
+    const foods: MqttWorldFoodItem[] = this.nutrients
+      .slice()
+      .sort(
+        (a, b) =>
+          this.minSqDistToCoopPlayers(a.x, a.y) - this.minSqDistToCoopPlayers(b.x, b.y)
+      )
+      .slice(0, 54)
+      .map((n) => ({
+        id: n.id,
+        x: Math.round(n.x),
+        y: Math.round(n.y),
+        kind: n.kind,
+        radius: Number(n.radius.toFixed(1)),
+        dnaValue: n.dnaValue,
+        biomassValue: n.biomassValue,
+      }));
+
+    const npcs = this.collectSyncedNpcs();
+
+    const shelters: MqttWorldShelterStrip[] = this.shelterStrips
+      .filter((s) => s.hp > 0)
+      .slice(-96)
+      .map((s) => ({
+        id: s.id,
+        x: Math.round(s.x),
+        y: Math.round(s.y),
+        angle: Number(s.angle.toFixed(3)),
+        length: Math.round(s.length),
+        thickness: Number(s.thickness.toFixed(1)),
+        hp: s.hp,
+        maxHp: s.maxHp,
+      }));
 
     return {
       seq,
       dayTime: Number(this.dayTime.toFixed(4)),
       foods,
       npcs,
+      shelters,
     };
   }
 
-  /** Client reconciles Host's world snapshot with smooth NPC target interpolation */
+  /** Client reconciles Host's world snapshot (full or fast NPC-only tick) with dead-reckoning targets */
   public applyWorldSnapshot(snapshot: MqttWorldSnapshot): void {
     if (this.coopRole !== 'client') return;
+    const nowMs = Date.now();
     if (typeof snapshot.dayTime === 'number' && Number.isFinite(snapshot.dayTime)) {
       this.dayTime = snapshot.dayTime;
     }
 
-    // Reconcile nutrients by ID
-    const existingFoods = new Map<number, NutrientItem>();
-    for (const n of this.nutrients) {
-      existingFoods.set(n.id, n);
-    }
-    const nextFoods: NutrientItem[] = [];
-    for (const f of snapshot.foods) {
-      const prev = existingFoods.get(f.id);
-      if (prev) {
-        prev.x += (f.x - prev.x) * 0.45;
-        prev.y += (f.y - prev.y) * 0.45;
-        nextFoods.push(prev);
-      } else {
-        nextFoods.push({
-          id: f.id,
-          kind: f.kind,
-          x: f.x,
-          y: f.y,
-          vx: 0,
-          vy: 0,
-          radius: f.radius,
-          dnaValue: f.dnaValue,
-          biomassValue: f.biomassValue,
-          pulsePhase: (f.id % 17) * 0.4,
-        });
+    // Reconcile nutrients by ID only when full world snapshot includes foods
+    if (Array.isArray(snapshot.foods)) {
+      const existingFoods = new Map<number, NutrientItem>();
+      for (const n of this.nutrients) {
+        existingFoods.set(n.id, n);
       }
+      const nextFoods: NutrientItem[] = [];
+      for (const f of snapshot.foods) {
+        const prev = existingFoods.get(f.id);
+        if (prev) {
+          prev.x += (f.x - prev.x) * 0.5;
+          prev.y += (f.y - prev.y) * 0.5;
+          nextFoods.push(prev);
+        } else {
+          nextFoods.push({
+            id: f.id,
+            kind: f.kind,
+            x: f.x,
+            y: f.y,
+            vx: 0,
+            vy: 0,
+            radius: f.radius,
+            dnaValue: f.dnaValue,
+            biomassValue: f.biomassValue,
+            pulsePhase: (f.id % 17) * 0.4,
+          });
+        }
+      }
+      this.nutrients = nextFoods;
     }
-    this.nutrients = nextFoods;
 
-    // Reconcile NPCs by ID with smooth lerp targets
+    // Reconcile NPCs by ID with smooth dead-reckoning targets
     const existingNpcs = new Map<number, NpcMicrobe>();
     const mateCells: NpcMicrobe[] = [];
     for (const npc of this.npcs) {
@@ -1144,6 +1248,7 @@ export class CellSimulation {
         prev.netTargetX = item.x;
         prev.netTargetY = item.y;
         prev.netTargetAngle = item.angle;
+        prev.netUpdatedAt = nowMs;
         prev.vx = item.vx;
         prev.vy = item.vy;
         prev.radius = item.radius;
@@ -1198,10 +1303,138 @@ export class CellSimulation {
           netTargetX: item.x,
           netTargetY: item.y,
           netTargetAngle: item.angle,
+          netUpdatedAt: nowMs,
         });
       }
     }
     this.npcs = syncedNpcs;
+
+    // Reconcile shared co-op shelter strips (preserving brand-new strips placed locally within 4.5s)
+    if (Array.isArray(snapshot.shelters)) {
+      const now = Date.now();
+      const localById = new Map<string, ShelterStrip>();
+      for (const s of this.shelterStrips) {
+        localById.set(s.id, s);
+      }
+      const hostIds = new Set<string>();
+      const mergedShelters: ShelterStrip[] = [];
+
+      for (const remote of snapshot.shelters) {
+        if (remote.hp <= 0) continue;
+        hostIds.add(remote.id);
+        const existing = localById.get(remote.id);
+        if (existing) {
+          existing.x = remote.x;
+          existing.y = remote.y;
+          existing.angle = remote.angle;
+          existing.length = remote.length;
+          existing.thickness = remote.thickness;
+          existing.hp = Math.min(existing.hp, remote.hp);
+          existing.maxHp = remote.maxHp;
+          if (existing.hp > 0) mergedShelters.push(existing);
+        } else {
+          mergedShelters.push({
+            id: remote.id,
+            x: remote.x,
+            y: remote.y,
+            angle: remote.angle,
+            length: remote.length,
+            thickness: remote.thickness,
+            hp: remote.hp,
+            maxHp: remote.maxHp,
+            hitFlash: 0,
+            underAttackTimer: 0,
+          });
+        }
+      }
+
+      for (const local of this.shelterStrips) {
+        if (local.hp <= 0 || hostIds.has(local.id)) continue;
+        const placedTs = this.localPlacedStripAt.get(local.id);
+        if (placedTs !== undefined && now - placedTs <= 4500) {
+          mergedShelters.push(local);
+        }
+      }
+
+      // Prune stale timestamps
+      for (const [sid, ts] of this.localPlacedStripAt.entries()) {
+        if (now - ts > 10000) this.localPlacedStripAt.delete(sid);
+      }
+
+      this.shelterStrips = mergedShelters.slice(-96);
+    }
+  }
+
+  /** Applies a green plant-leaf shelter strip built by a co-op teammate so all players share the same base */
+  public applyRemoteShelterPlace(remote: MqttWorldShelterStrip, fromName?: string): void {
+    if (!remote || !remote.id || remote.hp <= 0) return;
+    const existing = this.shelterStrips.find((s) => s.id === remote.id);
+    if (existing) {
+      existing.hp = Math.min(existing.hp, remote.hp);
+      return;
+    }
+    const strip: ShelterStrip = {
+      id: remote.id,
+      x: remote.x,
+      y: remote.y,
+      angle: remote.angle,
+      length: remote.length,
+      thickness: remote.thickness,
+      hp: remote.hp,
+      maxHp: remote.maxHp,
+      hitFlash: 0.35,
+      underAttackTimer: 0,
+    };
+    this.shelterStrips.push(strip);
+    if (this.shelterStrips.length > 96) {
+      this.shelterStrips.shift();
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.spawnParticle(
+        strip.x + Math.cos(strip.angle) * (Math.random() - 0.5) * strip.length * 0.65,
+        strip.y + Math.sin(strip.angle) * (Math.random() - 0.5) * strip.length * 0.65,
+        Math.cos(a) * 36,
+        Math.sin(a) * 36,
+        2.8,
+        0.4,
+        '#7ef5a8',
+        'glow'
+      );
+    }
+    if (fromName) {
+      this.addPopup(strip.x, strip.y - 16, `+Полоска (${fromName})`, '#9effbe');
+    }
+    this.emitHudSnapshot();
+  }
+
+  /** Silently syncs damage/break state on a shared shelter strip across teammates */
+  public applyRemoteShelterDamage(stripId: string, hp: number, broken: boolean): void {
+    const idx = this.shelterStrips.findIndex((s) => s.id === stripId);
+    if (idx === -1) return;
+    const strip = this.shelterStrips[idx];
+    const nextHp = broken ? 0 : Math.max(0, Math.min(strip.hp, hp));
+    if (nextHp < strip.hp) {
+      strip.hp = nextHp;
+      strip.hitFlash = 1.0;
+      strip.underAttackTimer = 1.4;
+      for (let k = 0; k < (nextHp <= 0 ? 7 : 3); k++) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          strip.x,
+          strip.y,
+          Math.cos(a) * (nextHp <= 0 ? 64 : 38),
+          Math.sin(a) * (nextHp <= 0 ? 64 : 38),
+          2.6,
+          0.38,
+          '#7ef5a8',
+          'glow'
+        );
+      }
+    }
+    if (strip.hp <= 0) {
+      this.shelterStrips.splice(idx, 1);
+    }
   }
 
   /** Host authoritatively confirms & removes eaten food so two players can never double-eat the same nutrient */
@@ -1575,7 +1808,7 @@ export class CellSimulation {
     const { x, y, angle } = this.computePreviewStripTransform();
     const shelterLvl = this.progress.upgrades?.shelterStrength ?? 0;
     const strip = createShelterStrip(
-      `strip_${this.nextId++}`,
+      `strip_${this.stripUidPrefix}_${this.nextId++}`,
       x,
       y,
       angle,
@@ -1584,11 +1817,23 @@ export class CellSimulation {
     );
     this.progress.plantFibers -= SHELTER_FIBER_COST;
     this.shelterStrips.push(strip);
-    if (this.shelterStrips.length > 48) {
+    this.localPlacedStripAt.set(strip.id, Date.now());
+    const maxStrips = this.coopRole === 'solo' ? 48 : 96;
+    if (this.shelterStrips.length > maxStrips) {
       this.shelterStrips.shift();
     }
     soundEngine.playUnlockChime();
     this.callbacks.onProgressSync({ ...this.progress });
+    this.callbacks.onCoopShelterPlace?.({
+      id: strip.id,
+      x: Math.round(strip.x),
+      y: Math.round(strip.y),
+      angle: Number(strip.angle.toFixed(3)),
+      length: Math.round(strip.length),
+      thickness: Number(strip.thickness.toFixed(1)),
+      hp: strip.hp,
+      maxHp: strip.maxHp,
+    });
     this.addPopup(x, y - 16, `ПОЛОСКА (${strip.maxHp} УД.)`, '#9effbe');
 
     for (let i = 0; i < 8; i++) {
@@ -1953,7 +2198,9 @@ export class CellSimulation {
     this.npcs = [];
     this.fossils = [];
     this.caves = [];
-    this.shelterStrips = [];
+    if (this.coopRole === 'solo') {
+      this.shelterStrips = [];
+    }
     this.buildMode = false;
     this.defeatedBossTiers.clear();
     this.severDebris = [];
@@ -3201,12 +3448,17 @@ export class CellSimulation {
       }
     }
 
-    // Smoothly interpolate remote MQTT co-op peers every frame so movement never jitters
+    // Smoothly dead-reckon & interpolate remote MQTT co-op peers every frame so movement feels crisp
     if (this.coopPeerRenderMap.size > 0) {
-      const peerBlend = 1 - Math.exp(-12 * dt);
+      const nowMs = Date.now();
+      const peerBlend = 1 - Math.exp(-16 * dt);
       for (const entry of this.coopPeerRenderMap.values()) {
-        const targetX = entry.peer.x;
-        const targetY = entry.peer.y;
+        const canExtrapolate = entry.peer.alive && !entry.peer.inEditor;
+        const leadSec = canExtrapolate
+          ? Math.max(0, Math.min(0.16, (nowMs - entry.lastNetAt) * 0.001))
+          : 0;
+        const targetX = entry.peer.x + entry.peer.vx * leadSec;
+        const targetY = entry.peer.y + entry.peer.vy * leadSec;
         const distJump = Math.hypot(targetX - entry.renderX, targetY - entry.renderY);
         if (distJump > 420) {
           entry.renderX = targetX;
@@ -3974,6 +4226,7 @@ export class CellSimulation {
           const sHit = intersectCircleWithStrip(proj.x, proj.y, proj.radius, strip);
           if (sHit.hit) {
             const res = hitShelterStrip(strip);
+            this.callbacks.onCoopShelterDamage?.(strip.id, res.remainingHp, res.broken);
             for (let k = 0; k < (res.broken ? 8 : 4); k++) {
               const a = Math.random() * Math.PI * 2;
               this.spawnParticle(
@@ -4402,24 +4655,35 @@ export class CellSimulation {
         }
       }
 
-      // On MQTT Co-op clients, smoothly interpolate Host-synced NPCs toward latest snapshot targets!
+      // On MQTT Co-op clients, advance dead-reckoning targets & blend smoothly with zero rubber-banding!
       if (
         this.coopRole === 'client' &&
         npc.archetype !== 'mate_cell' &&
         npc.netTargetX !== undefined &&
         npc.netTargetY !== undefined
       ) {
-        const blend = 1 - Math.exp(-8.5 * dt);
-        npc.x += npc.vx * dt * 0.35;
-        npc.y += npc.vy * dt * 0.35;
-        npc.x += (npc.netTargetX - npc.x) * blend;
-        npc.y += (npc.netTargetY - npc.y) * blend;
-        if (npc.netTargetAngle !== undefined) {
-          const ad = Math.atan2(
-            Math.sin(npc.netTargetAngle - npc.angle),
-            Math.cos(npc.netTargetAngle - npc.angle)
-          );
-          npc.angle += ad * blend;
+        const ageSec = npc.netUpdatedAt ? Math.max(0, (Date.now() - npc.netUpdatedAt) * 0.001) : 0;
+        const drFactor = ageSec < 0.45 ? 1 : Math.max(0, 1 - (ageSec - 0.45) / 0.35);
+        npc.netTargetX += npc.vx * dt * drFactor;
+        npc.netTargetY += npc.vy * dt * drFactor;
+        const distGap = Math.hypot(npc.netTargetX - npc.x, npc.netTargetY - npc.y);
+        if (distGap > 420) {
+          npc.x = npc.netTargetX;
+          npc.y = npc.netTargetY;
+          if (npc.netTargetAngle !== undefined) {
+            npc.angle = npc.netTargetAngle;
+          }
+        } else {
+          const blend = 1 - Math.exp(-12 * dt);
+          npc.x += (npc.netTargetX - npc.x) * blend;
+          npc.y += (npc.netTargetY - npc.y) * blend;
+          if (npc.netTargetAngle !== undefined) {
+            const ad = Math.atan2(
+              Math.sin(npc.netTargetAngle - npc.angle),
+              Math.cos(npc.netTargetAngle - npc.angle)
+            );
+            npc.angle += ad * blend;
+          }
         }
         npc.flagellaPhase += dt * (4.5 + (Math.hypot(npc.vx, npc.vy) / 160) * 10);
         this.resolvePlayerNpcInteraction(npc);
@@ -5242,6 +5506,7 @@ export class CellSimulation {
             npc.attackCooldown = isBoss || isNightStalker ? 0.92 : 1.05;
             npc.biteAnim = 0.9;
             const res = hitShelterStrip(strip);
+            this.callbacks.onCoopShelterDamage?.(strip.id, res.remainingHp, res.broken);
             // Quiet leaf chip particles only — zero audio alarms, zero popups, zero toasts!
             for (let k = 0; k < (res.broken ? 9 : 4); k++) {
               const a = Math.random() * Math.PI * 2;
@@ -6612,6 +6877,7 @@ export class CellSimulation {
       const rx = entry.renderX;
       const ry = entry.renderY;
       const rad = Math.max(10, peer.size || 18);
+      if (!this.isInView(rx, ry, rad * 3.5)) continue;
 
       // Ally halo ring (amber dashed shield when in Editor, soft cyan/player-color ring when active)
       ctx.save();

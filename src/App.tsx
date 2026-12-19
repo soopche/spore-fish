@@ -188,6 +188,7 @@ export default function App() {
   );
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [miniPause, setMiniPause] = useState<EventMiniPause | null>(null);
+  const [hudFocusLevel, setHudFocusLevel] = useState<0 | 1 | 2 | 3>(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pauseImportRef = useRef<HTMLInputElement | null>(null);
@@ -198,6 +199,22 @@ export default function App() {
   const screenRef = useRef(screen);
   const coopProfileRef = useRef(coopProfile);
   const morphDirtyRef = useRef(true);
+  const lastFullStateSentAtRef = useRef(0);
+  const lastSentStateRef = useRef<{
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    angle: number;
+    hp: number;
+    dna: number;
+    sizeTier: number;
+    biteAnim: number;
+    isDashing: boolean;
+    alive: boolean;
+    inEditor: boolean;
+    sentAt: number;
+  } | null>(null);
   const stage2ReadyRef = useRef(false);
   const worldSeqRef = useRef(0);
   const miniPauseShownAtRef = useRef(0);
@@ -318,6 +335,27 @@ export default function App() {
           fromName: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
         });
       },
+      onCoopShelterPlace: (strip) => {
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'shelter_place',
+          playerId: room.selfPlayerId,
+          playerName: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+          strip,
+        });
+      },
+      onCoopShelterDamage: (stripId, hp, broken) => {
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'shelter_damage',
+          stripId,
+          hp,
+          broken,
+          fromId: room.selfPlayerId,
+        });
+      },
       onPlayerDefeated: (summary) => {
         setMiniPause(null);
         setDefeatStats(summary);
@@ -337,12 +375,15 @@ export default function App() {
   }, []);
 
   const buildLocalMqttState = useCallback(
-    (includeMorphology: boolean): Omit<MqttPlayerState, 'playerId' | 'updatedAt'> | null => {
+    (
+      includeParts: boolean,
+      includeMorphology = false
+    ): Omit<MqttPlayerState, 'playerId' | 'updatedAt'> | null => {
       const sim = simRef.current;
       if (!sim) return null;
       const local = sim.getLocalCoopSnapshot();
       const profile = coopProfileRef.current;
-      return {
+      const payload: Omit<MqttPlayerState, 'playerId' | 'updatedAt'> = {
         x: local.x,
         y: local.y,
         vx: local.vx,
@@ -361,15 +402,20 @@ export default function App() {
         biteAnim: local.biteAnim,
         isDashing: local.isDashing,
         stage2Ready: stage2ReadyRef.current,
-        parts: local.morphology.organs.map((o) => ({
+      };
+      if (includeParts || includeMorphology) {
+        payload.parts = local.morphology.organs.map((o) => ({
           type: o.type,
           localX: Number(o.localX.toFixed(2)),
           localY: Number(o.localY.toFixed(2)),
           angle: Number(o.angle.toFixed(2)),
           scale: Number(o.scale.toFixed(2)),
-        })),
-        morphology: includeMorphology ? local.morphology : undefined,
-      };
+        }));
+      }
+      if (includeMorphology) {
+        payload.morphology = local.morphology;
+      }
+      return payload;
     },
     []
   );
@@ -407,9 +453,10 @@ export default function App() {
           if (!sim) return;
           if (nextSnap.status === 'connected') {
             sim.setCoopRole(nextSnap.isHost ? 'host' : 'client');
-            const st = buildLocalMqttState(true);
+            const st = buildLocalMqttState(true, true);
             if (st) {
               mqttRoomRef.current?.publishState(st, true);
+              lastFullStateSentAtRef.current = Date.now();
             }
             if (nextSnap.isHost) {
               const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
@@ -438,8 +485,11 @@ export default function App() {
           if (ev.type === 'join_request' && room.isHost) {
             const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
             room.publishWorldSnapshot(worldSnap);
-            const st = buildLocalMqttState(true);
-            if (st) room.publishState(st, true);
+            const st = buildLocalMqttState(true, true);
+            if (st) {
+              room.publishState(st, true);
+              lastFullStateSentAtRef.current = Date.now();
+            }
             sim.showToast(`Союзник «${ev.name}» вошёл в комнату #${room.roomCode}`, 2.6);
             return;
           }
@@ -503,6 +553,20 @@ export default function App() {
               x: ev.x,
               y: ev.y,
             });
+            return;
+          }
+
+          if (ev.type === 'shelter_place' && ev.playerId !== room.selfPlayerId) {
+            sim.applyRemoteShelterPlace(ev.strip, ev.playerName);
+            if (room.isHost) {
+              const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
+              room.publishWorldSnapshot(worldSnap);
+            }
+            return;
+          }
+
+          if (ev.type === 'shelter_damage' && ev.fromId !== room.selfPlayerId) {
+            sim.applyRemoteShelterDamage(ev.stripId, ev.hp, ev.broken);
           }
         },
       });
@@ -521,10 +585,11 @@ export default function App() {
 
       if (initialSnap.status === 'connected') {
         simRef.current?.setCoopRole(handle.isHost ? 'host' : 'client');
-        const st = buildLocalMqttState(true);
+        const st = buildLocalMqttState(true, true);
         if (st) {
           handle.publishState(st, true);
           morphDirtyRef.current = false;
+          lastFullStateSentAtRef.current = Date.now();
         }
         if (handle.isHost && simRef.current) {
           const worldSnap = simRef.current.exportWorldSnapshot(++worldSeqRef.current);
@@ -572,29 +637,81 @@ export default function App() {
     };
   }, [connectMqttSession]);
 
-  // ~13.5 Hz co-op state broadcast + ~1.4s Host world snapshot sync
+  // Low-latency ~18 Hz compact state broadcast + 200ms fast Host NPC sync + 1.1s full world sync
   useEffect(() => {
     const stateIntervalId = window.setInterval(() => {
       const room = mqttRoomRef.current;
       if (!room) return;
       if (room.getSnapshot().status !== 'connected') return;
-      const payload = buildLocalMqttState(morphDirtyRef.current);
+      const now = Date.now();
+      const forceMorph = morphDirtyRef.current;
+      const sendPartsHeartbeat = forceMorph || now - lastFullStateSentAtRef.current >= 4000;
+      const payload = buildLocalMqttState(sendPartsHeartbeat, forceMorph);
       if (!payload) return;
-      room.publishState(payload, morphDirtyRef.current);
+
+      const prev = lastSentStateRef.current;
+      if (!forceMorph && !sendPartsHeartbeat && prev && now - prev.sentAt < 450) {
+        const unchanged =
+          Math.abs(payload.x - prev.x) < 1.5 &&
+          Math.abs(payload.y - prev.y) < 1.5 &&
+          Math.abs(payload.vx - prev.vx) < 4 &&
+          Math.abs(payload.vy - prev.vy) < 4 &&
+          Math.abs(payload.angle - prev.angle) < 0.03 &&
+          payload.hp === prev.hp &&
+          payload.dna === prev.dna &&
+          payload.sizeTier === prev.sizeTier &&
+          payload.biteAnim === prev.biteAnim &&
+          payload.isDashing === prev.isDashing &&
+          payload.alive === prev.alive &&
+          payload.inEditor === prev.inEditor;
+        if (unchanged) return;
+      }
+
+      room.publishState(payload, forceMorph);
+      lastSentStateRef.current = {
+        x: payload.x,
+        y: payload.y,
+        vx: payload.vx,
+        vy: payload.vy,
+        angle: payload.angle,
+        hp: payload.hp,
+        dna: payload.dna,
+        sizeTier: payload.sizeTier,
+        biteAnim: payload.biteAnim,
+        isDashing: payload.isDashing,
+        alive: payload.alive,
+        inEditor: payload.inEditor,
+        sentAt: now,
+      };
+      if (sendPartsHeartbeat) {
+        lastFullStateSentAtRef.current = now;
+      }
       morphDirtyRef.current = false;
-    }, 75);
+    }, 55);
+
+    const npcSyncIntervalId = window.setInterval(() => {
+      const room = mqttRoomRef.current;
+      const sim = simRef.current;
+      if (!room || !sim || !room.isHost) return;
+      const snapStatus = room.getSnapshot();
+      if (snapStatus.status !== 'connected' || snapStatus.peers.length === 0) return;
+      const npcSnap = sim.exportNpcSyncSnapshot(++worldSeqRef.current);
+      room.publishWorldSnapshot(npcSnap);
+    }, 200);
 
     const worldIntervalId = window.setInterval(() => {
       const room = mqttRoomRef.current;
       const sim = simRef.current;
       if (!room || !sim || !room.isHost) return;
-      if (room.getSnapshot().status !== 'connected') return;
+      const snapStatus = room.getSnapshot();
+      if (snapStatus.status !== 'connected' || snapStatus.peers.length === 0) return;
       const snap = sim.exportWorldSnapshot(++worldSeqRef.current);
       room.publishWorldSnapshot(snap);
-    }, 1400);
+    }, 1100);
 
     return () => {
       window.clearInterval(stateIntervalId);
+      window.clearInterval(npcSyncIntervalId);
       window.clearInterval(worldIntervalId);
     };
   }, [buildLocalMqttState]);
@@ -705,6 +822,10 @@ export default function App() {
       persistSaveState(next);
       return next;
     });
+  }, []);
+
+  const cycleHudFocus = useCallback(() => {
+    setHudFocusLevel((prev) => ((prev + 1) % 4) as 0 | 1 | 2 | 3);
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
@@ -979,6 +1100,9 @@ export default function App() {
         } else if (e.code === 'KeyV') {
           e.preventDefault();
           handleSendCoopPing();
+        } else if (e.code === 'KeyH') {
+          e.preventDefault();
+          cycleHudFocus();
         }
       } else if (cur === 'paused') {
         if (e.code === 'Escape' || e.code === 'KeyP') {
@@ -994,7 +1118,16 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [coopOpen, handleSendCoopPing, openEditor, openGalaxy, previousScreen, startPlaying, toggleMute]);
+  }, [
+    coopOpen,
+    cycleHudFocus,
+    handleSendCoopPing,
+    openEditor,
+    openGalaxy,
+    previousScreen,
+    startPlaying,
+    toggleMute,
+  ]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#05151e]">
@@ -1032,16 +1165,17 @@ export default function App() {
           speciesName={save.morphology.speciesName}
           muted={save.settings.muted}
           isFullscreen={isFullscreen}
+          focusLevel={hudFocusLevel}
           coop={coop}
           onOpenEditor={openEditor}
           onOpenCoop={() => setCoopOpen(true)}
           onSendPing={handleSendCoopPing}
-          onShareDna={() => handleShareCoopDna(15)}
           onSummonMate={() => simRef.current?.summonMate()}
           onOpenGalaxy={openGalaxy}
           onEnterCreatureStage={enterCreatureStage}
           onToggleMute={toggleMute}
           onToggleFullscreen={toggleFullscreen}
+          onCycleFocus={cycleHudFocus}
           onPause={() => setScreen('paused')}
           onTriggerDash={() => simRef.current?.triggerDash()}
           onTriggerSpit={() => simRef.current?.triggerSpit()}

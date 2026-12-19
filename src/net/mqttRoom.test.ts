@@ -9,15 +9,20 @@ import {
   STATE_PUBLISH_MIN_INTERVAL_MS,
   buildMorphologyFromPeerState,
   compactOrgansToParts,
+  extrapolatePosition,
   generateRoomCode,
   getBrokerLabel,
   getRoomTopics,
   lerpAngle,
   lerpNumber,
   normalizeRoomCode,
+  reconcileSharedShelters,
   resolvePrimaryBrokerUrl,
   type MqttPlayerState,
+  type MqttWorldShelterStrip,
+  type MqttWorldSnapshot,
 } from './mqttRoom';
+import { createShelterStrip, evaluateStripShelterStatus } from '../game/survivalMechanics';
 
 test('generateRoomCode always yields a 2-digit code between 10 and 99', () => {
   assert.equal(generateRoomCode(() => 0), '10');
@@ -47,7 +52,7 @@ test('broker resolution, failover constants, and broker labels match specificati
   assert.equal(DEFAULT_FALLBACK_BROKER, 'wss://broker.hivemq.com:8884/mqtt');
   assert.equal(PRIMARY_CONNECT_TIMEOUT_MS, 5000);
   assert.equal(MAX_ROOM_PLAYERS, 4);
-  assert.ok(STATE_PUBLISH_MIN_INTERVAL_MS >= 65 && STATE_PUBLISH_MIN_INTERVAL_MS <= 85);
+  assert.ok(STATE_PUBLISH_MIN_INTERVAL_MS >= 45 && STATE_PUBLISH_MIN_INTERVAL_MS <= 65);
 
   assert.equal(resolvePrimaryBrokerUrl(), DEFAULT_PRIMARY_BROKER);
   assert.equal(
@@ -116,4 +121,93 @@ test('lerpNumber and lerpAngle interpolate smoothly including wrap-around across
     Math.abs(Math.abs(wrapped) - Math.PI) < 0.02,
     `expected angle near ±pi, got ${wrapped}`
   );
+});
+
+test('shared co-op shelters reconcile host snapshots, preserve newly placed client strips, and enclose both players together', () => {
+  const hostStrip1: MqttWorldShelterStrip = {
+    id: 'strip_h1_1',
+    x: 0,
+    y: -90,
+    angle: 0,
+    length: 72,
+    thickness: 10,
+    hp: 3,
+    maxHp: 3,
+  };
+  const hostStrip2: MqttWorldShelterStrip = {
+    id: 'strip_h1_2',
+    x: 90,
+    y: 40,
+    angle: Math.PI * 0.55,
+    length: 72,
+    thickness: 10,
+    hp: 2,
+    maxHp: 3,
+  };
+  const clientNewStrip = createShelterStrip('strip_c2_1', -90, 40, -Math.PI * 0.55, 22, 0);
+  const now = 10_000;
+  const localPlacedAt = new Map<string, number>([['strip_c2_1', now - 800]]);
+
+  // Client reconciles Host snapshot before Host echoes clientNewStrip back
+  const merged = reconcileSharedShelters(
+    [clientNewStrip],
+    [hostStrip1, hostStrip2],
+    localPlacedAt,
+    now,
+    4500,
+    (r) => ({ ...r, hitFlash: 0, underAttackTimer: 0 })
+  );
+  assert.equal(merged.length, 3);
+  assert.ok(merged.some((s) => s.id === 'strip_h1_1'));
+  assert.ok(merged.some((s) => s.id === 'strip_h1_2' && s.hp === 2));
+  assert.ok(merged.some((s) => s.id === 'strip_c2_1'));
+
+  // Two players standing inside their jointly built 3-strip shelter are BOTH sheltered!
+  const player1Status = evaluateStripShelterStatus(-25, 0, 22, merged);
+  const player2Status = evaluateStripShelterStatus(25, 5, 22, merged);
+  assert.equal(player1Status.inShelter, true);
+  assert.equal(player2Status.inShelter, true);
+  assert.equal(player1Status.nearbyStripCount, 3);
+  assert.equal(player2Status.nearbyStripCount, 3);
+});
+
+test('extrapolatePosition advances smoothly and clamps lead horizon for dead-reckoning', () => {
+  const normal = extrapolatePosition(100, 200, 150, -50, 0.1, 0.16);
+  assert.equal(normal.x, 115);
+  assert.equal(normal.y, 195);
+
+  const clamped = extrapolatePosition(100, 200, 150, -50, 1.2, 0.16);
+  assert.equal(clamped.x, 124);
+  assert.equal(clamped.y, 192);
+
+  const negativeLead = extrapolatePosition(100, 200, 150, -50, -0.5, 0.16);
+  assert.equal(negativeLead.x, 100);
+  assert.equal(negativeLead.y, 200);
+});
+
+test('fast NPC-only MqttWorldSnapshot allows omitting foods and shelters to minimize broker lag', () => {
+  const fastNpcTick: MqttWorldSnapshot = {
+    hostId: 'host_1',
+    seq: 12,
+    timestamp: Date.now(),
+    dayTime: 0.42,
+    npcs: [
+      {
+        id: 7,
+        archetype: 'hunter',
+        x: 320,
+        y: -140,
+        vx: 45,
+        vy: -20,
+        angle: -0.4,
+        radius: 26,
+        hp: 80,
+        maxHp: 100,
+        color: '#f06a6a',
+      },
+    ],
+  };
+  assert.equal(fastNpcTick.foods, undefined);
+  assert.equal(fastNpcTick.shelters, undefined);
+  assert.equal(fastNpcTick.npcs.length, 1);
 });

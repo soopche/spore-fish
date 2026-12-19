@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Compass,
   Dna,
+  Gift,
   HeartHandshake,
   Maximize2,
   Minimize2,
@@ -14,7 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { CoopSessionState } from '../core/coopClient';
+import type { MqttRoomSnapshot } from '../net/mqttRoom';
 import type { HudTelemetrySnapshot } from '../game/cellSimulation';
 import { SHELTER_FIBER_COST } from '../game/survivalMechanics';
 
@@ -23,10 +24,11 @@ interface CellHudProps {
   speciesName: string;
   muted: boolean;
   isFullscreen: boolean;
-  coop: CoopSessionState;
+  coop: MqttRoomSnapshot;
   onOpenEditor: () => void;
   onOpenCoop: () => void;
   onSendPing: () => void;
+  onShareDna: () => void;
   onSummonMate: () => void;
   onOpenGalaxy: () => void;
   onEnterCreatureStage: () => void;
@@ -57,6 +59,7 @@ export const CellHud: React.FC<CellHudProps> = ({
   onOpenEditor,
   onOpenCoop,
   onSendPing,
+  onShareDna,
   onSummonMate,
   onOpenGalaxy,
   onEnterCreatureStage,
@@ -87,6 +90,9 @@ export const CellHud: React.FC<CellHudProps> = ({
 
   const canEvolve = hud.dna >= 15;
   const coopConnected = coop.status === 'connected' && Boolean(coop.roomCode);
+  const coopActive =
+    Boolean(coop.roomCode) &&
+    (coop.status === 'connected' || coop.status === 'connecting' || coop.status === 'reconnecting');
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
@@ -377,21 +383,52 @@ export const CellHud: React.FC<CellHudProps> = ({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="hud-coop-pill"
             onClick={(e) => {
               e.currentTarget.blur();
               onOpenCoop();
             }}
-            aria-label="Кооператив"
-            title="Кооперативная комната"
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+            aria-label="Кооператив MQTT"
+            title={
+              coopActive
+                ? `Комната #${coop.roomCode} · ${coop.brokerName} · ${coop.isHost ? 'Хост' : 'Клиент'}`
+                : 'Кооператив (MQTT)'
+            }
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 sm:px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
               coopConnected
                 ? 'border-[#5de0cf]/70 bg-[#104754] text-[#c8fff6] hover:bg-[#165c6c]'
-                : 'border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a]'
+                : coopActive
+                  ? 'border-[#ffe38a]/60 bg-[#2a3322] text-[#fff1c2]'
+                  : 'border-[#74d4d6]/25 bg-[#082433]/90 text-[#cbe9eb] hover:bg-[#10364a]'
             }`}
           >
             <Users className="h-4 w-4 text-[#7bf1d8]" />
-            <span>{coopConnected ? `${coop.roomCode} (${1 + coop.peers.length})` : 'Кооп'}</span>
+            <span className="font-mono-num">
+              {coopActive && coop.roomCode
+                ? `#${coop.roomCode} • ${coop.playerCount}/${coop.maxPlayers}${
+                    coop.pingMs !== null ? ` • ${coop.pingMs} мс` : ''
+                  }`
+                : 'Кооп'}
+            </span>
           </button>
+
+          {coopConnected && coop.peers.length > 0 && (
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.dna < 15}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onShareDna();
+              }}
+              aria-label="Поделиться 15 ДНК с союзниками"
+              title="Поделиться 15 ДНК с союзниками"
+              className="flex h-9 items-center gap-1 rounded-lg border border-[#ffe38a]/45 bg-[#1a3c42]/90 px-2.5 text-[11px] font-bold text-[#ffe8a3] hover:bg-[#235058] disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Gift className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">+15 ДНК</span>
+            </button>
+          )}
 
           {coopConnected && (
             <button

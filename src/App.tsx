@@ -5,10 +5,13 @@ import { CoopModal } from './components/CoopModal';
 import { CreaturePrototypeStage } from './components/CreaturePrototypeStage';
 import { GalaxyMap } from './components/GalaxyMap';
 import { TitleOverlay } from './components/TitleOverlay';
-import {
-  CoopWebSocketClient,
-  type CoopSessionState,
-} from './core/coopClient';
+import type {
+  MqttPlayerState,
+  MqttRoomEvent,
+  MqttRoomHandle,
+  MqttRoomSnapshot,
+  MqttWorldSnapshot,
+} from './net/mqttRoom';
 import {
   createInitialSaveState,
   createPortableSaveCapsule,
@@ -95,13 +98,62 @@ const INITIAL_HUD: HudTelemetrySnapshot = {
   predatorsDefeated: 0,
 };
 
-const INITIAL_COOP: CoopSessionState = {
+const INITIAL_COOP: MqttRoomSnapshot = {
   status: 'offline',
   roomCode: null,
+  isHost: false,
+  brokerName: 'EMQX',
+  brokerUrl: null,
   selfPlayerId: '',
+  playerCount: 1,
+  maxPlayers: 4,
+  pingMs: null,
   peers: [],
   errorMessage: null,
+  friendlyFire: false,
 };
+
+interface CoopProfile {
+  name: string;
+  color: string;
+}
+
+const COOP_PROFILE_STORAGE_KEY = 'biogenesis_coop_profile_v1';
+
+function loadCoopProfile(): CoopProfile {
+  const fallback: CoopProfile = { name: 'Артур', color: '#38d8c4' };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(COOP_PROFILE_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<CoopProfile>;
+    return {
+      name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 18) : fallback.name,
+      color: typeof parsed.color === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.color) ? parsed.color : fallback.color,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveCoopProfile(profile: CoopProfile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COOP_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function parseUrlRoomCode(raw: string | null): string | null {
+  if (!raw) return null;
+  const digits = raw.replace(/\D/g, '').slice(0, 2);
+  if (digits.length !== 2) return null;
+  const n = Number(digits);
+  return Number.isInteger(n) && n >= 10 && n <= 99 ? String(n) : null;
+}
+
+const loadMqttRoomModule = () => import('./net/mqttRoom');
 
 interface DefeatSnapshot {
   dna: number;
@@ -128,7 +180,9 @@ export default function App() {
   const [hud, setHud] = useState<HudTelemetrySnapshot>(INITIAL_HUD);
   const [defeatStats, setDefeatStats] = useState<DefeatSnapshot | null>(null);
   const [coopOpen, setCoopOpen] = useState<boolean>(false);
-  const [coop, setCoop] = useState<CoopSessionState>(INITIAL_COOP);
+  const [coop, setCoop] = useState<MqttRoomSnapshot>(INITIAL_COOP);
+  const [coopProfile, setCoopProfile] = useState<CoopProfile>(() => loadCoopProfile());
+  const [allyRespawnCountdown, setAllyRespawnCountdown] = useState<number>(3);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
@@ -138,14 +192,19 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pauseImportRef = useRef<HTMLInputElement | null>(null);
   const simRef = useRef<CellSimulation | null>(null);
-  const coopClientRef = useRef<CoopWebSocketClient | null>(null);
+  const mqttRoomRef = useRef<MqttRoomHandle | null>(null);
+  const connectTokenRef = useRef(0);
   const saveRef = useRef(save);
   const screenRef = useRef(screen);
+  const coopProfileRef = useRef(coopProfile);
   const morphDirtyRef = useRef(true);
+  const stage2ReadyRef = useRef(false);
+  const worldSeqRef = useRef(0);
   const miniPauseShownAtRef = useRef(0);
 
   saveRef.current = save;
   screenRef.current = screen;
+  coopProfileRef.current = coopProfile;
 
   // Sync mute state
   useEffect(() => {
@@ -214,14 +273,55 @@ export default function App() {
         setMiniPause(event);
       },
       onCoopAbility: (ability, x, y, angle) => {
-        coopClientRef.current?.sendAbility(ability, x, y, angle);
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'ability',
+          playerId: room.selfPlayerId,
+          ability,
+          x: Math.round(x),
+          y: Math.round(y),
+          angle: Number(angle.toFixed(3)),
+        });
       },
       onCoopKillAssist: (dnaBonus) => {
-        coopClientRef.current?.sendAssistDna(dnaBonus);
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'dna_share',
+          fromId: room.selfPlayerId,
+          fromName: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+          dnaAmount: Math.max(4, Math.round(dnaBonus)),
+        });
+      },
+      onCoopEatFood: (foodId, kind, dnaValue, biomassValue) => {
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'eat',
+          foodId,
+          playerId: room.selfPlayerId,
+          confirmed: room.isHost,
+          kind,
+          dnaValue,
+          biomassValue,
+        });
+      },
+      onCoopHitNpc: (targetId, dmg) => {
+        const room = mqttRoomRef.current;
+        if (!room || room.getSnapshot().status !== 'connected') return;
+        room.publishEvent({
+          type: 'hit',
+          targetId,
+          dmg: Math.round(dmg),
+          fromId: room.selfPlayerId,
+          fromName: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+        });
       },
       onPlayerDefeated: (summary) => {
         setMiniPause(null);
         setDefeatStats(summary);
+        setAllyRespawnCountdown(3);
         setScreen('gameover');
       },
     });
@@ -236,80 +336,281 @@ export default function App() {
     };
   }, []);
 
-  // Mount real WebSocket Co-op client + auto-join `?room=` if present in URL
-  useEffect(() => {
-    const client = new CoopWebSocketClient({
-      onStateChange: (nextState) => {
-        setCoop(nextState);
-        simRef.current?.setCoopPeers(nextState.peers);
-      },
-      onRemoteAbility: (ev) => {
-        simRef.current?.handleRemoteAbility(ev);
-      },
-      onAssistDna: (ev) => {
-        simRef.current?.grantCoopAssistDna(ev.fromName, ev.dnaBonus, ev.biomassBonus);
-      },
-      onRemotePing: (ev) => {
-        simRef.current?.handleRemotePing(ev);
-      },
-    });
-    coopClientRef.current = client;
-    setCoop(client.getState());
-
-    if (typeof window !== 'undefined') {
-      const roomParam = new URLSearchParams(window.location.search).get('room');
-      if (roomParam) {
-        const snap = simRef.current?.getLocalCoopSnapshot();
-        const curSave = saveRef.current;
-        client.joinRoom(roomParam, {
-          speciesName: curSave.morphology.speciesName,
-          morphology: curSave.morphology,
-          x: snap?.x ?? 0,
-          y: snap?.y ?? 0,
-          radius: snap?.radius ?? 18,
-          hp: snap?.hp ?? 84,
-          maxHp: snap?.maxHp ?? 84,
-          sizeTier: curSave.cellProgress.sizeTier,
-          dna: curSave.cellProgress.dna,
-        });
-      }
-    }
-
-    // ~14 Hz co-op network snapshot broadcast & peer interpolation sync
-    const intervalId = window.setInterval(() => {
-      const c = coopClientRef.current;
+  const buildLocalMqttState = useCallback(
+    (includeMorphology: boolean): Omit<MqttPlayerState, 'playerId' | 'updatedAt'> | null => {
       const sim = simRef.current;
-      if (!c || !sim) return;
-      const st = c.getState();
-      if (st.status !== 'connected') return;
-
-      sim.setCoopPeers(c.getPeersSnapshot());
+      if (!sim) return null;
       const local = sim.getLocalCoopSnapshot();
-      c.sendSnapshot({
-        speciesName: local.speciesName,
+      const profile = coopProfileRef.current;
+      return {
         x: local.x,
         y: local.y,
         vx: local.vx,
         vy: local.vy,
         angle: local.angle,
-        radius: local.radius,
+        size: local.radius,
+        dna: local.dna,
         hp: local.hp,
         maxHp: local.maxHp,
+        color: profile.color,
+        diet: local.diet,
+        name: profile.name.trim() || local.speciesName || 'Игрок',
+        alive: local.alive && screenRef.current !== 'gameover',
+        inEditor: screenRef.current === 'editor',
         sizeTier: local.sizeTier,
-        dna: local.dna,
         biteAnim: local.biteAnim,
         isDashing: local.isDashing,
-        morphology: morphDirtyRef.current ? local.morphology : undefined,
+        stage2Ready: stage2ReadyRef.current,
+        parts: local.morphology.organs.map((o) => ({
+          type: o.type,
+          localX: Number(o.localX.toFixed(2)),
+          localY: Number(o.localY.toFixed(2)),
+          angle: Number(o.angle.toFixed(2)),
+          scale: Number(o.scale.toFixed(2)),
+        })),
+        morphology: includeMorphology ? local.morphology : undefined,
+      };
+    },
+    []
+  );
+
+  const connectMqttSession = useCallback(
+    async (opts: { isHost: boolean; roomCode?: string; primaryBrokerUrl?: string }) => {
+      const token = ++connectTokenRef.current;
+
+      // Tear down any previous room handle cleanly first
+      if (mqttRoomRef.current) {
+        mqttRoomRef.current.disconnect();
+        mqttRoomRef.current = null;
+      }
+
+      const profile = coopProfileRef.current;
+      const safeName = profile.name.trim() || saveRef.current.morphology.speciesName || 'Артур';
+      const { connectMqttRoom } = await loadMqttRoomModule();
+      if (connectTokenRef.current !== token) return;
+
+      morphDirtyRef.current = true;
+      worldSeqRef.current = 0;
+
+      let handle: MqttRoomHandle;
+      try {
+        handle = await connectMqttRoom({
+        roomCode: opts.roomCode,
+        isHost: opts.isHost,
+        playerName: safeName,
+        playerColor: profile.color,
+        primaryBrokerUrl: opts.primaryBrokerUrl,
+        onStatusChange: (nextSnap) => {
+          if (connectTokenRef.current !== token) return;
+          setCoop(nextSnap);
+          const sim = simRef.current;
+          if (!sim) return;
+          if (nextSnap.status === 'connected') {
+            sim.setCoopRole(nextSnap.isHost ? 'host' : 'client');
+            const st = buildLocalMqttState(true);
+            if (st) {
+              mqttRoomRef.current?.publishState(st, true);
+            }
+            if (nextSnap.isHost) {
+              const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
+              mqttRoomRef.current?.publishWorldSnapshot(worldSnap);
+            }
+          } else if (nextSnap.status === 'offline' || nextSnap.status === 'error') {
+            sim.setCoopRole('solo');
+            sim.setCoopPeers([]);
+          }
+        },
+        onPeersChange: (peers) => {
+          if (connectTokenRef.current !== token) return;
+          simRef.current?.setCoopPeers(peers);
+        },
+        onWorldSnapshot: (snapshot: MqttWorldSnapshot) => {
+          if (connectTokenRef.current !== token) return;
+          const room = mqttRoomRef.current;
+          if (!room || room.isHost) return;
+          simRef.current?.applyWorldSnapshot(snapshot);
+        },
+        onEvent: (ev: MqttRoomEvent) => {
+          const room = mqttRoomRef.current;
+          const sim = simRef.current;
+          if (!room || !sim) return;
+
+          if (ev.type === 'join_request' && room.isHost) {
+            const worldSnap = sim.exportWorldSnapshot(++worldSeqRef.current);
+            room.publishWorldSnapshot(worldSnap);
+            const st = buildLocalMqttState(true);
+            if (st) room.publishState(st, true);
+            sim.showToast(`Союзник «${ev.name}» вошёл в комнату #${room.roomCode}`, 2.6);
+            return;
+          }
+
+          if (ev.type === 'eat') {
+            if (room.isHost && !ev.confirmed) {
+              const confirmed = sim.confirmHostFoodEat(ev.foodId);
+              if (confirmed) {
+                room.publishEvent({
+                  type: 'eat',
+                  foodId: ev.foodId,
+                  playerId: ev.playerId,
+                  confirmed: true,
+                  kind: confirmed.kind,
+                  dnaValue: confirmed.dnaValue,
+                  biomassValue: confirmed.biomassValue,
+                });
+              }
+            } else if (ev.confirmed && ev.playerId !== room.selfPlayerId) {
+              sim.applyConfirmedFoodRemoval(ev.foodId);
+            }
+            return;
+          }
+
+          if (ev.type === 'hit' && ev.fromId !== room.selfPlayerId) {
+            sim.applyRemoteNpcHit(ev.targetId, ev.dmg, ev.fromName);
+            return;
+          }
+
+          if (ev.type === 'evolve' && ev.playerId !== room.selfPlayerId) {
+            sim.showToast(`«${ev.name}» эволюционировал в редакторе!`, 2.2);
+            return;
+          }
+
+          if (ev.type === 'stage2_ready' && ev.playerId !== room.selfPlayerId) {
+            sim.showToast(`«${ev.name}» готов к переходу на сушу (Этап 2)!`, 3.4);
+            return;
+          }
+
+          if (ev.type === 'dna_share' && ev.fromId !== room.selfPlayerId) {
+            if (!ev.toId || ev.toId === room.selfPlayerId) {
+              sim.grantCoopAssistDna(ev.fromName, ev.dnaAmount, Math.round(ev.dnaAmount * 0.45));
+            }
+            return;
+          }
+
+          if (ev.type === 'ability' && ev.playerId !== room.selfPlayerId) {
+            sim.handleRemoteAbility({
+              playerId: ev.playerId,
+              ability: ev.ability,
+              x: ev.x,
+              y: ev.y,
+              angle: ev.angle,
+            });
+            return;
+          }
+
+          if (ev.type === 'beacon' && ev.playerId !== room.selfPlayerId) {
+            sim.handleRemotePing({
+              fromName: ev.fromName,
+              x: ev.x,
+              y: ev.y,
+            });
+          }
+        },
       });
-      morphDirtyRef.current = false;
-    }, 72);
+      } catch {
+        return;
+      }
+
+      if (connectTokenRef.current !== token) {
+        handle.disconnect();
+        return;
+      }
+
+      mqttRoomRef.current = handle;
+      const initialSnap = handle.getSnapshot();
+      setCoop(initialSnap);
+
+      if (initialSnap.status === 'connected') {
+        simRef.current?.setCoopRole(handle.isHost ? 'host' : 'client');
+        const st = buildLocalMqttState(true);
+        if (st) {
+          handle.publishState(st, true);
+          morphDirtyRef.current = false;
+        }
+        if (handle.isHost && simRef.current) {
+          const worldSnap = simRef.current.exportWorldSnapshot(++worldSeqRef.current);
+          handle.publishWorldSnapshot(worldSnap);
+        }
+      }
+
+      // Update URL query with ?room=XX (and &b=hivemq if Host failed over) without reloading
+      if (typeof window !== 'undefined') {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('room', handle.roomCode);
+          if (initialSnap.brokerName === 'HiveMQ') {
+            url.searchParams.set('b', 'hivemq');
+          } else {
+            url.searchParams.delete('b');
+          }
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // Ignore restricted history API in sandboxed iframes
+        }
+      }
+    },
+    [buildLocalMqttState]
+  );
+
+  // Lazy auto-join `?room=XX` ONLY if present in URL — solo mode never loads `mqtt`
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = parseUrlRoomCode(params.get('room'));
+    if (roomParam) {
+      const brokerHint = params.get('b')?.toLowerCase();
+      const primaryBrokerUrl =
+        brokerHint === 'hivemq' ? 'wss://broker.hivemq.com:8884/mqtt' : undefined;
+      void connectMqttSession({ isHost: false, roomCode: roomParam, primaryBrokerUrl });
+    }
 
     return () => {
-      window.clearInterval(intervalId);
-      client.disconnect(false);
-      coopClientRef.current = null;
+      connectTokenRef.current += 1;
+      if (mqttRoomRef.current) {
+        mqttRoomRef.current.disconnect();
+        mqttRoomRef.current = null;
+      }
     };
-  }, []);
+  }, [connectMqttSession]);
+
+  // ~13.5 Hz co-op state broadcast + ~1.4s Host world snapshot sync
+  useEffect(() => {
+    const stateIntervalId = window.setInterval(() => {
+      const room = mqttRoomRef.current;
+      if (!room) return;
+      if (room.getSnapshot().status !== 'connected') return;
+      const payload = buildLocalMqttState(morphDirtyRef.current);
+      if (!payload) return;
+      room.publishState(payload, morphDirtyRef.current);
+      morphDirtyRef.current = false;
+    }, 75);
+
+    const worldIntervalId = window.setInterval(() => {
+      const room = mqttRoomRef.current;
+      const sim = simRef.current;
+      if (!room || !sim || !room.isHost) return;
+      if (room.getSnapshot().status !== 'connected') return;
+      const snap = sim.exportWorldSnapshot(++worldSeqRef.current);
+      room.publishWorldSnapshot(snap);
+    }, 1400);
+
+    return () => {
+      window.clearInterval(stateIntervalId);
+      window.clearInterval(worldIntervalId);
+    };
+  }, [buildLocalMqttState]);
+
+  // Co-op 3-second countdown before respawning near an alive ally
+  useEffect(() => {
+    if (screen !== 'gameover') {
+      setAllyRespawnCountdown(3);
+      return;
+    }
+    setAllyRespawnCountdown(3);
+    const id = window.setInterval(() => {
+      setAllyRespawnCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [screen]);
 
   // Keep simulation mode synchronized with UI screen transitions & milestone mini-pauses
   useEffect(() => {
@@ -377,6 +678,16 @@ export default function App() {
 
   const enterCreatureStage = useCallback(() => {
     setCoopOpen(false);
+    stage2ReadyRef.current = true;
+    const room = mqttRoomRef.current;
+    if (room && room.getSnapshot().status === 'connected') {
+      room.publishEvent({
+        type: 'stage2_ready',
+        playerId: room.selfPlayerId,
+        name: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+        dna: Math.round(saveRef.current.cellProgress.dna),
+      });
+    }
     setSave((prev) => {
       const migrated = migrateCellToCreatureProgress(prev);
       persistSaveState(migrated);
@@ -413,55 +724,80 @@ export default function App() {
     }
   }, []);
 
-  const buildCoopInitialPayload = useCallback(() => {
-    const snap = simRef.current?.getLocalCoopSnapshot();
-    const curSave = saveRef.current;
-    return {
-      speciesName: curSave.morphology.speciesName,
-      morphology: curSave.morphology,
-      x: snap?.x ?? 0,
-      y: snap?.y ?? 0,
-      radius: snap?.radius ?? 18,
-      hp: snap?.hp ?? 84,
-      maxHp: snap?.maxHp ?? 84,
-      sizeTier: curSave.cellProgress.sizeTier,
-      dna: curSave.cellProgress.dna,
-    };
+  const handleChangeCoopProfile = useCallback((name: string, color: string) => {
+    const next: CoopProfile = { name, color };
+    setCoopProfile(next);
+    saveCoopProfile(next);
+    morphDirtyRef.current = true;
   }, []);
 
   const handleCreateCoopRoom = useCallback(async () => {
-    const client = coopClientRef.current;
-    if (!client) return;
-    morphDirtyRef.current = true;
-    await client.createAndJoinRoom(buildCoopInitialPayload());
-  }, [buildCoopInitialPayload]);
+    await connectMqttSession({ isHost: true });
+  }, [connectMqttSession]);
 
   const handleJoinCoopRoom = useCallback(
-    (roomCode: string) => {
-      const client = coopClientRef.current;
-      if (!client) return;
-      morphDirtyRef.current = true;
-      client.joinRoom(roomCode, buildCoopInitialPayload());
+    async (roomCode: string) => {
+      await connectMqttSession({ isHost: false, roomCode });
     },
-    [buildCoopInitialPayload]
+    [connectMqttSession]
   );
 
   const handleLeaveCoopRoom = useCallback(() => {
-    coopClientRef.current?.disconnect(true);
+    connectTokenRef.current += 1;
+    if (mqttRoomRef.current) {
+      mqttRoomRef.current.disconnect();
+      mqttRoomRef.current = null;
+    }
+    setCoop(INITIAL_COOP);
+    simRef.current?.setCoopRole('solo');
     simRef.current?.setCoopPeers([]);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // Ignore restricted history API
+      }
+    }
   }, []);
 
   const handleSendCoopPing = useCallback(() => {
-    const client = coopClientRef.current;
+    const room = mqttRoomRef.current;
     const sim = simRef.current;
-    if (!client || !sim) return;
-    if (client.getState().status !== 'connected') {
+    if (!room || !sim) return;
+    if (room.getSnapshot().status !== 'connected') {
       sim.showToast('Подключитесь к комнате кооператива, чтобы отправлять маяки.', 2.6);
       return;
     }
     const local = sim.getLocalCoopSnapshot();
-    client.sendPing(local.x, local.y);
+    room.publishEvent({
+      type: 'beacon',
+      playerId: room.selfPlayerId,
+      fromName: coopProfileRef.current.name || local.speciesName,
+      x: Math.round(local.x),
+      y: Math.round(local.y),
+    });
     sim.showToast('Маяк координат отправлен союзникам!', 2.2);
+  }, []);
+
+  const handleShareCoopDna = useCallback((amount = 15) => {
+    const room = mqttRoomRef.current;
+    const sim = simRef.current;
+    if (!room || !sim) return;
+    const snap = room.getSnapshot();
+    if (snap.status !== 'connected' || snap.peers.length === 0) {
+      sim.showToast('Нет подключённых союзников для передачи ДНК.', 2.4);
+      return;
+    }
+    if (!sim.spendDnaForShare(amount)) return;
+    room.publishEvent({
+      type: 'dna_share',
+      fromId: room.selfPlayerId,
+      fromName: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+      dnaAmount: amount,
+    });
+    sim.showToast(`Передано +${amount} ДНК союзникам!`, 2.4);
   }, []);
 
   const handleApplyEditor = useCallback(
@@ -483,6 +819,25 @@ export default function App() {
         return next;
       });
       setScreen('playing');
+
+      const room = mqttRoomRef.current;
+      if (room && room.getSnapshot().status === 'connected') {
+        room.publishEvent({
+          type: 'evolve',
+          playerId: room.selfPlayerId,
+          name: coopProfileRef.current.name || morphology.speciesName,
+          color: coopProfileRef.current.color,
+          sizeTier: saveRef.current.cellProgress.sizeTier,
+          parts: morphology.organs.map((o) => ({
+            type: o.type,
+            localX: Number(o.localX.toFixed(2)),
+            localY: Number(o.localY.toFixed(2)),
+            angle: Number(o.angle.toFixed(2)),
+            scale: Number(o.scale.toFixed(2)),
+          })),
+          morphology,
+        });
+      }
     },
     []
   );
@@ -544,7 +899,24 @@ export default function App() {
     setDefeatStats(null);
     document.body.dataset.state = 'playing';
     setScreen('playing');
+    morphDirtyRef.current = true;
   }, []);
+
+  const handleRespawnNearAlly = useCallback(() => {
+    const aliveAlly = coop.peers.find((p) => p.alive);
+    if (!aliveAlly) {
+      handleRespawn();
+      return;
+    }
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    simRef.current?.respawnNearAlly(aliveAlly.x, aliveAlly.y, aliveAlly.name);
+    setDefeatStats(null);
+    document.body.dataset.state = 'playing';
+    setScreen('playing');
+    morphDirtyRef.current = true;
+  }, [coop.peers, handleRespawn]);
 
   const handleChangeGalaxySeed = useCallback((newSeed: number) => {
     setSave((prev) => {
@@ -637,7 +1009,10 @@ export default function App() {
       {screen === 'title' && (
         <TitleOverlay
           save={save}
-          coopRoomCode={coop.status === 'connected' ? coop.roomCode : null}
+          coopRoomCode={coop.roomCode}
+          coopPlayerCount={coop.playerCount}
+          coopMaxPlayers={coop.maxPlayers}
+          coopStatus={coop.status}
           isFullscreen={isFullscreen}
           transferNotice={transferNotice}
           onStart={startPlaying}
@@ -661,6 +1036,7 @@ export default function App() {
           onOpenEditor={openEditor}
           onOpenCoop={() => setCoopOpen(true)}
           onSendPing={handleSendCoopPing}
+          onShareDna={() => handleShareCoopDna(15)}
           onSummonMate={() => simRef.current?.summonMate()}
           onOpenGalaxy={openGalaxy}
           onEnterCreatureStage={enterCreatureStage}
@@ -710,15 +1086,20 @@ export default function App() {
         />
       )}
 
-      {/* Real-time WebSocket Co-op Lobby Modal */}
+      {/* Lazy-Loaded MQTT Co-op Lobby Modal */}
       {coopOpen && (
         <CoopModal
           coop={coop}
-          speciesName={save.morphology.speciesName}
+          playerName={coopProfile.name}
+          playerColor={coopProfile.color}
+          currentDna={Math.round(hud.dna || save.cellProgress.dna)}
+          onChangeProfile={handleChangeCoopProfile}
           onCreateRoom={handleCreateCoopRoom}
           onJoinRoom={handleJoinCoopRoom}
           onLeaveRoom={handleLeaveCoopRoom}
           onSendPing={handleSendCoopPing}
+          onShareDna={handleShareCoopDna}
+          onStartPlay={startPlaying}
           onClose={() => setCoopOpen(false)}
         />
       )}
@@ -910,6 +1291,23 @@ export default function App() {
             )}
 
             <div className="mt-6 flex flex-col gap-2.5">
+              {coop.status === 'connected' && coop.peers.some((p) => p.alive) && (() => {
+                const ally = coop.peers.find((p) => p.alive)!;
+                const waiting = allyRespawnCountdown > 0;
+                return (
+                  <button
+                    type="button"
+                    data-testid="coop-respawn-ally-btn"
+                    disabled={waiting}
+                    onClick={handleRespawnNearAlly}
+                    className="w-full rounded-lg bg-[#3ad1c1] py-3 text-sm font-bold text-[#041820] hover:bg-[#5ae5d6] disabled:opacity-60 cursor-pointer"
+                  >
+                    {waiting
+                      ? `Возрождение рядом с «${ally.name}» (${allyRespawnCountdown}с)...`
+                      : `Возродиться рядом с «${ally.name}»`}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 data-start="true"

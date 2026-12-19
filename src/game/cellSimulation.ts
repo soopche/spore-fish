@@ -1,4 +1,9 @@
-import type { RemoteCoopPlayer } from '../core/coopClient';
+import type {
+  MqttPlayerState,
+  MqttWorldFoodItem,
+  MqttWorldNpcItem,
+  MqttWorldSnapshot,
+} from '../net/mqttRoom';
 import {
   computeCappedSpitterSalvo,
   computeCellStats,
@@ -225,6 +230,10 @@ interface NpcMicrobe {
   homeX?: number;
   homeY?: number;
   bossChaseTimer?: number;
+  /** Target interpolation coordinates synced from MQTT Co-op Host on clients */
+  netTargetX?: number;
+  netTargetY?: number;
+  netTargetAngle?: number;
 }
 
 interface SeverDebris {
@@ -387,6 +396,8 @@ export interface SimulationCallbacks {
   onEventMiniPause?: (event: EventMiniPause) => void;
   onCoopAbility?: (ability: string, x: number, y: number, angle: number) => void;
   onCoopKillAssist?: (dnaBonus: number) => void;
+  onCoopEatFood?: (foodId: number, kind: 'plant' | 'meat', dnaValue: number, biomassValue: number) => void;
+  onCoopHitNpc?: (targetId: number, dmg: number) => void;
   onPlayerDefeated: (summary: {
     dna: number;
     biomass: number;
@@ -815,8 +826,19 @@ export class CellSimulation {
   private breathWarningCooldown = 0;
   private nightWarningShownToday = false;
 
-  // Co-op remote teammates
-  private coopPeers: RemoteCoopPlayer[] = [];
+  // Co-op remote teammates (interpolated smoothly on every frame)
+  private coopRole: 'solo' | 'host' | 'client' = 'solo';
+  private coopPeers: MqttPlayerState[] = [];
+  private coopPeerRenderMap = new Map<
+    string,
+    {
+      peer: MqttPlayerState;
+      renderX: number;
+      renderY: number;
+      renderAngle: number;
+      morphology: CellMorphology;
+    }
+  >();
 
   private hudSyncAccum = 0;
   private progressSyncAccum = 0;
@@ -931,27 +953,348 @@ export class CellSimulation {
 
   // ==================== CO-OP PUBLIC HOOKS ====================
 
-  public setCoopPeers(peers: RemoteCoopPlayer[]): void {
+  public setCoopRole(role: 'solo' | 'host' | 'client'): void {
+    this.coopRole = role;
+    if (role === 'solo') {
+      this.coopPeers = [];
+      this.coopPeerRenderMap.clear();
+      for (const npc of this.npcs) {
+        npc.netTargetX = undefined;
+        npc.netTargetY = undefined;
+        npc.netTargetAngle = undefined;
+      }
+    }
+  }
+
+  public setCoopPeers(peers: MqttPlayerState[]): void {
     this.coopPeers = peers;
+    const activeIds = new Set<string>();
+    for (const peer of peers) {
+      activeIds.add(peer.playerId);
+      const existing = this.coopPeerRenderMap.get(peer.playerId);
+      const rebuiltMorph: CellMorphology = peer.morphology
+        ? {
+            ...peer.morphology,
+            speciesName: peer.name || peer.morphology.speciesName,
+            primaryColor: peer.color || peer.morphology.primaryColor,
+          }
+        : existing?.morphology
+          ? {
+              ...existing.morphology,
+              speciesName: peer.name || existing.morphology.speciesName,
+              primaryColor: peer.color || existing.morphology.primaryColor,
+            }
+          : {
+              speciesName: peer.name || 'Союзник',
+              spineNodes: 4,
+              lengthScale: 1.08,
+              widthScale: 0.96,
+              primaryColor: peer.color || '#38d8c4',
+              secondaryColor: '#0e3c4c',
+              accentColor: '#ffe38a',
+              pattern: 'biolum',
+              organs: (peer.parts ?? []).map((pt, idx) => ({
+                id: `peer_${peer.playerId}_${idx}`,
+                type: pt.type,
+                localX: pt.localX,
+                localY: pt.localY,
+                angle: pt.angle,
+                scale: pt.scale,
+              })),
+            };
+      if (existing) {
+        existing.peer = peer;
+        existing.morphology = rebuiltMorph;
+      } else {
+        this.coopPeerRenderMap.set(peer.playerId, {
+          peer,
+          renderX: peer.x,
+          renderY: peer.y,
+          renderAngle: peer.angle,
+          morphology: rebuiltMorph,
+        });
+      }
+    }
+    for (const id of Array.from(this.coopPeerRenderMap.keys())) {
+      if (!activeIds.has(id)) {
+        this.coopPeerRenderMap.delete(id);
+      }
+    }
   }
 
   public getLocalCoopSnapshot() {
     return {
       speciesName: this.morphology.speciesName,
-      x: this.player.x,
-      y: this.player.y,
-      vx: this.player.vx,
-      vy: this.player.vy,
-      angle: this.player.angle,
-      radius: this.player.radius,
+      x: Number(this.player.x.toFixed(1)),
+      y: Number(this.player.y.toFixed(1)),
+      vx: Number(this.player.vx.toFixed(1)),
+      vy: Number(this.player.vy.toFixed(1)),
+      angle: Number(this.player.angle.toFixed(3)),
+      radius: Number(this.player.radius.toFixed(1)),
       hp: Math.round(this.player.hp),
       maxHp: this.player.maxHp,
       sizeTier: this.progress.sizeTier,
-      dna: this.progress.dna,
-      biteAnim: this.player.biteAnim,
+      dna: Math.round(this.progress.dna),
+      diet: this.stats.diet,
+      alive: this.player.hp > 0 && this.player.defeatDelayTimer <= 0,
+      biteAnim: Number(this.player.biteAnim.toFixed(2)),
       isDashing: this.player.dashActiveTimer > 0,
       morphology: this.morphology,
     };
+  }
+
+  /** Host exports live authoritative food & enemy snapshot for MQTT clients (~1–1.5s interval + on join) */
+  public exportWorldSnapshot(seq: number): Omit<MqttWorldSnapshot, 'hostId' | 'timestamp'> {
+    const px = this.player.x;
+    const py = this.player.y;
+    const foods: MqttWorldFoodItem[] = this.nutrients
+      .slice()
+      .sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))
+      .slice(0, 68)
+      .map((n) => ({
+        id: n.id,
+        x: Math.round(n.x),
+        y: Math.round(n.y),
+        kind: n.kind,
+        radius: Number(n.radius.toFixed(1)),
+        dnaValue: n.dnaValue,
+        biomassValue: n.biomassValue,
+      }));
+
+    const npcs: MqttWorldNpcItem[] = this.npcs
+      .filter((n) => n.koTimer <= 0 && n.archetype !== 'mate_cell')
+      .slice(0, 28)
+      .map((n) => ({
+        id: n.id,
+        archetype: n.archetype,
+        x: Math.round(n.x),
+        y: Math.round(n.y),
+        vx: Math.round(n.vx),
+        vy: Math.round(n.vy),
+        angle: Number(n.angle.toFixed(2)),
+        radius: Number(n.radius.toFixed(1)),
+        hp: Math.round(n.hp),
+        maxHp: Math.round(n.maxHp),
+        color: n.morphology.primaryColor,
+        hunterVariant: n.hunterVariant,
+        bossTier: n.bossTier,
+        bossName: n.bossName,
+        bossTitle: n.bossTitle,
+      }));
+
+    return {
+      seq,
+      dayTime: Number(this.dayTime.toFixed(4)),
+      foods,
+      npcs,
+    };
+  }
+
+  /** Client reconciles Host's world snapshot with smooth NPC target interpolation */
+  public applyWorldSnapshot(snapshot: MqttWorldSnapshot): void {
+    if (this.coopRole !== 'client') return;
+    if (typeof snapshot.dayTime === 'number' && Number.isFinite(snapshot.dayTime)) {
+      this.dayTime = snapshot.dayTime;
+    }
+
+    // Reconcile nutrients by ID
+    const existingFoods = new Map<number, NutrientItem>();
+    for (const n of this.nutrients) {
+      existingFoods.set(n.id, n);
+    }
+    const nextFoods: NutrientItem[] = [];
+    for (const f of snapshot.foods) {
+      const prev = existingFoods.get(f.id);
+      if (prev) {
+        prev.x += (f.x - prev.x) * 0.45;
+        prev.y += (f.y - prev.y) * 0.45;
+        nextFoods.push(prev);
+      } else {
+        nextFoods.push({
+          id: f.id,
+          kind: f.kind,
+          x: f.x,
+          y: f.y,
+          vx: 0,
+          vy: 0,
+          radius: f.radius,
+          dnaValue: f.dnaValue,
+          biomassValue: f.biomassValue,
+          pulsePhase: (f.id % 17) * 0.4,
+        });
+      }
+    }
+    this.nutrients = nextFoods;
+
+    // Reconcile NPCs by ID with smooth lerp targets
+    const existingNpcs = new Map<number, NpcMicrobe>();
+    const mateCells: NpcMicrobe[] = [];
+    for (const npc of this.npcs) {
+      if (npc.archetype === 'mate_cell') {
+        mateCells.push(npc);
+      } else {
+        existingNpcs.set(npc.id, npc);
+      }
+    }
+
+    const syncedNpcs: NpcMicrobe[] = [...mateCells];
+    for (const item of snapshot.npcs) {
+      const prev = existingNpcs.get(item.id);
+      if (prev) {
+        prev.netTargetX = item.x;
+        prev.netTargetY = item.y;
+        prev.netTargetAngle = item.angle;
+        prev.vx = item.vx;
+        prev.vy = item.vy;
+        prev.radius = item.radius;
+        prev.hp = item.hp;
+        prev.maxHp = item.maxHp;
+        syncedNpcs.push(prev);
+      } else {
+        const archetype = (item.archetype as NpcArchetype) || 'grazer';
+        const morph = createNpcMorphology(archetype);
+        if (item.color) morph.primaryColor = item.color;
+        const stats = computeCellStats(morph, { sizeTier: this.progress.sizeTier });
+        syncedNpcs.push({
+          id: item.id,
+          archetype,
+          morphology: morph,
+          stats,
+          x: item.x,
+          y: item.y,
+          vx: item.vx,
+          vy: item.vy,
+          angle: item.angle,
+          angularVel: 0,
+          radius: item.radius,
+          hp: item.hp,
+          maxHp: item.maxHp,
+          flagellaPhase: Math.random() * Math.PI * 2,
+          biteAnim: 0,
+          hitFlash: 0,
+          attackCooldown: 0,
+          hurtCooldown: 0,
+          shockChargeTimer: 0,
+          shockChargeMax: ELECTRIC_STUN_DELAY_SEC,
+          shockChargeDamage: 0,
+          stunTimer: 0,
+          koTimer: 0,
+          aiState: 'wander',
+          aiTimer: 1.5,
+          telegraphTimer: 0,
+          telegraphMax: 0.6,
+          lungeDirX: Math.cos(item.angle),
+          lungeDirY: Math.sin(item.angle),
+          abilityCooldown: 2,
+          orbitDir: 1,
+          aggroTimer: 0,
+          provokedTimer: 0,
+          disengageTimer: 0,
+          wounds: [],
+          hunterVariant: item.hunterVariant as NpcMicrobe['hunterVariant'],
+          bossTier: item.bossTier,
+          bossName: item.bossName,
+          bossTitle: item.bossTitle,
+          netTargetX: item.x,
+          netTargetY: item.y,
+          netTargetAngle: item.angle,
+        });
+      }
+    }
+    this.npcs = syncedNpcs;
+  }
+
+  /** Host authoritatively confirms & removes eaten food so two players can never double-eat the same nutrient */
+  public confirmHostFoodEat(
+    foodId: number
+  ): { ok: true; kind: 'plant' | 'meat'; dnaValue: number; biomassValue: number } | null {
+    const idx = this.nutrients.findIndex((n) => n.id === foodId);
+    if (idx === -1) return null;
+    const [removed] = this.nutrients.splice(idx, 1);
+    return {
+      ok: true,
+      kind: removed.kind,
+      dnaValue: removed.dnaValue,
+      biomassValue: removed.biomassValue,
+    };
+  }
+
+  /** Idempotently removes a confirmed eaten nutrient on any peer */
+  public applyConfirmedFoodRemoval(foodId: number): void {
+    const idx = this.nutrients.findIndex((n) => n.id === foodId);
+    if (idx !== -1) {
+      this.nutrients.splice(idx, 1);
+    }
+  }
+
+  /** Applies an ally's hit to a synced NPC (authoritative on Host, visual sync on Client) */
+  public applyRemoteNpcHit(targetId: number, dmg: number, fromName?: string): { killed: boolean } {
+    const npc = this.npcs.find((n) => n.id === targetId && n.koTimer <= 0);
+    if (!npc) return { killed: false };
+    const safeDmg = Math.max(1, Math.round(dmg));
+    npc.hp -= safeDmg;
+    npc.hitFlash = 1.0;
+    npc.provokedTimer = 10;
+    this.addPopup(
+      npc.x,
+      npc.y - npc.radius - 8,
+      fromName ? `-${safeDmg} (${fromName})` : `-${safeDmg}`,
+      '#98f5ff'
+    );
+    if (npc.hp <= 0) {
+      if (this.coopRole === 'host') {
+        this.killNpc(npc, false);
+      } else {
+        npc.koTimer = 0.05;
+      }
+      return { killed: true };
+    }
+    return { killed: false };
+  }
+
+  /** Respawns the fallen player right next to a live co-op ally with brief invulnerability */
+  public respawnNearAlly(allyX: number, allyY: number, allyName: string): void {
+    const offsetAngle = Math.random() * Math.PI * 2;
+    const dist = Math.max(72, this.player.radius * 3.2);
+    this.player.x = allyX + Math.cos(offsetAngle) * dist;
+    this.player.y = allyY + Math.sin(offsetAngle) * dist;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.hp = this.player.maxHp;
+    this.player.trailingHp = this.player.maxHp;
+    this.player.energy = this.player.maxEnergy;
+    this.player.oxygen = this.player.maxOxygen;
+    this.player.wounds = [];
+    this.player.fatigue = 0;
+    this.player.isSleeping = false;
+    this.player.isSurfaced = false;
+    this.player.surfaceTransition = 0;
+    this.player.dodgeTimer = 0;
+    this.player.dodgeCooldown = 0;
+    this.player.invulnTimer = 4.5;
+    this.player.shockChargeTimer = 0;
+    this.player.stunTimer = 0;
+    this.player.defeatDelayTimer = -1;
+    this.camera.x = this.player.x;
+    this.camera.y = this.player.y;
+    this.syncPlayerMetrics(true);
+    this.showToast(`Возрождение рядом с союзником «${allyName}»!`, 3.2);
+    this.callbacks.onProgressSync({ ...this.progress });
+    this.emitHudSnapshot();
+  }
+
+  /** Deducts DNA when sharing with a co-op teammate */
+  public spendDnaForShare(amount: number): boolean {
+    const safeAmt = Math.max(1, Math.round(amount));
+    if (this.progress.dna < safeAmt) {
+      this.showToast(`Недостаточно ДНК для передачи (нужно ${safeAmt}).`, 2.4);
+      return false;
+    }
+    this.progress.dna -= safeAmt;
+    this.addPopup(this.player.x, this.player.y - this.player.radius - 14, `-${safeAmt} ДНК союзнику`, '#ffe38a');
+    this.callbacks.onProgressSync({ ...this.progress });
+    this.emitHudSnapshot();
+    return true;
   }
 
   public handleRemoteAbility(ev: {
@@ -2858,6 +3201,29 @@ export class CellSimulation {
       }
     }
 
+    // Smoothly interpolate remote MQTT co-op peers every frame so movement never jitters
+    if (this.coopPeerRenderMap.size > 0) {
+      const peerBlend = 1 - Math.exp(-12 * dt);
+      for (const entry of this.coopPeerRenderMap.values()) {
+        const targetX = entry.peer.x;
+        const targetY = entry.peer.y;
+        const distJump = Math.hypot(targetX - entry.renderX, targetY - entry.renderY);
+        if (distJump > 420) {
+          entry.renderX = targetX;
+          entry.renderY = targetY;
+          entry.renderAngle = entry.peer.angle;
+        } else {
+          entry.renderX += (targetX - entry.renderX) * peerBlend;
+          entry.renderY += (targetY - entry.renderY) * peerBlend;
+          const aDiff = Math.atan2(
+            Math.sin(entry.peer.angle - entry.renderAngle),
+            Math.cos(entry.peer.angle - entry.renderAngle)
+          );
+          entry.renderAngle += aDiff * peerBlend;
+        }
+      }
+    }
+
     this.updatePlayer(dt);
     this.updateNutrients(dt);
     this.updateEdiblePlants(dt);
@@ -3414,6 +3780,9 @@ export class CellSimulation {
 
         if (dist < eatRange + n.radius) {
           this.nutrients.splice(i, 1);
+          if (this.coopRole !== 'solo') {
+            this.callbacks.onCoopEatFood?.(n.id, n.kind, n.dnaValue, n.biomassValue);
+          }
           this.player.biteAnim = 1.0;
           this.player.scaleX = 1.12;
           this.player.scaleY = 0.9;
@@ -3578,6 +3947,9 @@ export class CellSimulation {
             npc.hitFlash = 1.0;
             npc.provokedTimer = 10;
             npc.disengageTimer = 0;
+            if (this.coopRole !== 'solo' && !proj.fromAlly) {
+              this.callbacks.onCoopHitNpc?.(npc.id, dmg);
+            }
             const inv = 1 / Math.max(1, Math.hypot(proj.vx, proj.vy));
             npc.vx += proj.vx * inv * 65;
             npc.vy += proj.vy * inv * 65;
@@ -4028,6 +4400,30 @@ export class CellSimulation {
             continue;
           }
         }
+      }
+
+      // On MQTT Co-op clients, smoothly interpolate Host-synced NPCs toward latest snapshot targets!
+      if (
+        this.coopRole === 'client' &&
+        npc.archetype !== 'mate_cell' &&
+        npc.netTargetX !== undefined &&
+        npc.netTargetY !== undefined
+      ) {
+        const blend = 1 - Math.exp(-8.5 * dt);
+        npc.x += npc.vx * dt * 0.35;
+        npc.y += npc.vy * dt * 0.35;
+        npc.x += (npc.netTargetX - npc.x) * blend;
+        npc.y += (npc.netTargetY - npc.y) * blend;
+        if (npc.netTargetAngle !== undefined) {
+          const ad = Math.atan2(
+            Math.sin(npc.netTargetAngle - npc.angle),
+            Math.cos(npc.netTargetAngle - npc.angle)
+          );
+          npc.angle += ad * blend;
+        }
+        npc.flagellaPhase += dt * (4.5 + (Math.hypot(npc.vx, npc.vy) / 160) * 10);
+        this.resolvePlayerNpcInteraction(npc);
+        continue;
       }
 
       const dxToP = p.x - npc.x;
@@ -5039,6 +5435,9 @@ export class CellSimulation {
       npc.hitFlash = 1.0;
       npc.provokedTimer = 10;
       npc.disengageTimer = 0;
+      if (this.coopRole !== 'solo') {
+        this.callbacks.onCoopHitNpc?.(npc.id, dmg);
+      }
 
       // Carve a deep eraser-style missing chunk right at the point of impact on the enemy!
       const npcImpactLocal = Math.atan2(-ny, -nx) - npc.angle;
@@ -5191,6 +5590,8 @@ export class CellSimulation {
   }
 
   private maintainEcosystem(): void {
+    // On MQTT Co-op clients, Host authoritatively spawns/syncs foods & NPCs via world/snapshot
+    if (this.coopRole === 'client') return;
     const p = this.player;
     const despawnDist = Math.max(1350, p.radius * 46);
     const spawnMin = Math.max(420, p.radius * 14);
@@ -6205,49 +6606,95 @@ export class CellSimulation {
   }
 
   private renderCoopPeers(ctx: CanvasRenderingContext2D): void {
-    const now = Date.now();
-    for (const peer of this.coopPeers) {
-      if (!peer.morphology) continue;
-      const ageSec = Math.min(0.25, Math.max(0, (now - peer.updatedAt) / 1000));
-      const rx = peer.x + peer.vx * ageSec;
-      const ry = peer.y + peer.vy * ageSec;
+    const zoomSafe = Math.max(0.4, this.camera.zoom);
+    for (const entry of this.coopPeerRenderMap.values()) {
+      const peer = entry.peer;
+      const rx = entry.renderX;
+      const ry = entry.renderY;
+      const rad = Math.max(10, peer.size || 18);
 
-      // Ally halo ring
+      // Ally halo ring (amber dashed shield when in Editor, soft cyan/player-color ring when active)
       ctx.save();
+      if (!peer.alive) {
+        ctx.globalAlpha = 0.42;
+      }
       ctx.beginPath();
-      ctx.arc(rx, ry, peer.radius * 1.32, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(110, 245, 255, 0.55)';
-      ctx.lineWidth = 2.2 / this.camera.zoom;
+      ctx.arc(rx, ry, rad * (peer.inEditor ? 1.48 : 1.32), 0, Math.PI * 2);
+      ctx.strokeStyle = peer.inEditor
+        ? 'rgba(255, 227, 138, 0.85)'
+        : peer.color
+          ? `${peer.color}99`
+          : 'rgba(110, 245, 255, 0.55)';
+      ctx.lineWidth = (peer.inEditor ? 2.6 : 2.1) / this.camera.zoom;
+      if (peer.inEditor) {
+        ctx.setLineDash([7 / this.camera.zoom, 5 / this.camera.zoom]);
+      }
       ctx.stroke();
-      ctx.restore();
 
       renderOrganicCell(ctx, {
         x: rx,
         y: ry,
-        angle: peer.angle,
-        radius: peer.radius,
-        morphology: peer.morphology,
+        angle: entry.renderAngle,
+        radius: rad,
+        morphology: entry.morphology,
         time: this.simTime,
-        flagellaPhase: this.simTime * 11,
-        speedRatio: Math.min(1.5, Math.hypot(peer.vx, peer.vy) / 160),
+        flagellaPhase: this.simTime * (peer.inEditor ? 4 : 11),
+        speedRatio: peer.inEditor ? 0.1 : Math.min(1.5, Math.hypot(peer.vx, peer.vy) / 160),
         angularVelocity: 0,
         biteAnim: peer.biteAnim,
+        morphStage: getMorphStageForTier(peer.sizeTier || 1),
       });
+      ctx.restore();
 
-      // Nameplate & HP bar
-      const fontSize = Math.round(12 / Math.max(0.4, this.camera.zoom));
-      const topY = ry - peer.radius - 14 / Math.max(0.4, this.camera.zoom);
+      // Nameplate, HP bar, and Editor / Stage 2 / Fallen status badge
+      const fontSize = Math.round(12 / zoomSafe);
+      const smallFont = Math.round(10 / zoomSafe);
+      const topY = ry - rad - 14 / zoomSafe;
       ctx.save();
       ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#9ef7ff';
-      ctx.fillText(`${peer.speciesName} · Сл.${peer.sizeTier}`, rx, topY - 4);
-      const bw = Math.max(40, peer.radius * 1.4);
+      ctx.fillStyle = peer.color || '#9ef7ff';
+      const displayName = peer.name || 'Союзник';
+      ctx.fillText(displayName, rx, topY - 5 / zoomSafe);
+
+      // Mini HP bar under ally name
+      const bw = Math.max(42, rad * 1.45);
       const bh = Math.max(4, 4.5 / Math.max(0.45, this.camera.zoom));
-      ctx.fillStyle = 'rgba(4, 16, 24, 0.72)';
+      ctx.fillStyle = 'rgba(4, 16, 24, 0.78)';
       ctx.fillRect(rx - bw * 0.5, topY, bw, bh);
-      ctx.fillStyle = '#4ef2b8';
-      ctx.fillRect(rx - bw * 0.5, topY, bw * Math.max(0, Math.min(1, peer.hp / Math.max(1, peer.maxHp))), bh);
+      const hpRatio = peer.alive ? Math.max(0, Math.min(1, peer.hp / Math.max(1, peer.maxHp))) : 0;
+      ctx.fillStyle = hpRatio > 0.45 ? '#4ef2b8' : hpRatio > 0.2 ? '#ffd26b' : '#ff6f69';
+      ctx.fillRect(rx - bw * 0.5, topY, bw * hpRatio, bh);
+
+      // Status pill above nameplate: "В редакторе", "Погиб", or "Готов к Этапу 2"
+      let badgeText: string | null = null;
+      let badgeBg = 'rgba(20, 42, 54, 0.92)';
+      let badgeFg = '#ffe38a';
+      if (peer.inEditor) {
+        badgeText = '✎ В редакторе';
+        badgeBg = 'rgba(48, 36, 12, 0.94)';
+        badgeFg = '#ffe38a';
+      } else if (!peer.alive) {
+        badgeText = 'Погиб · возрождение...';
+        badgeBg = 'rgba(64, 18, 22, 0.92)';
+        badgeFg = '#ffb0a8';
+      } else if (peer.stage2Ready) {
+        badgeText = '★ Готов к Этапу 2';
+        badgeBg = 'rgba(18, 54, 42, 0.92)';
+        badgeFg = '#9effc8';
+      }
+
+      if (badgeText) {
+        ctx.font = `700 ${smallFont}px system-ui, sans-serif`;
+        const tw = ctx.measureText(badgeText).width;
+        const padX = 7 / zoomSafe;
+        const boxH = 16 / zoomSafe;
+        const boxY = topY - 22 / zoomSafe - boxH;
+        ctx.fillStyle = badgeBg;
+        ctx.fillRect(rx - tw * 0.5 - padX, boxY, tw + padX * 2, boxH);
+        ctx.fillStyle = badgeFg;
+        ctx.fillText(badgeText, rx, boxY + boxH * 0.76);
+      }
       ctx.restore();
     }
   }
@@ -6275,8 +6722,13 @@ export class CellSimulation {
     if (this.mode !== 'playing') return;
     const targets: Array<{ x: number; y: number; label: string; color: string }> = [];
 
-    for (const peer of this.coopPeers) {
-      targets.push({ x: peer.x, y: peer.y, label: peer.speciesName, color: '#78f5ff' });
+    for (const entry of this.coopPeerRenderMap.values()) {
+      targets.push({
+        x: entry.renderX,
+        y: entry.renderY,
+        label: entry.peer.name,
+        color: entry.peer.color || '#78f5ff',
+      });
     }
     const mate = this.npcs.find((n) => n.archetype === 'mate_cell');
     if (mate) {

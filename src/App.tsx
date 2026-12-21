@@ -172,6 +172,12 @@ interface DefeatSnapshot {
   evolutionLostPct: number;
 }
 
+interface Stage2GoInvite {
+  room: string;
+  byName: string;
+  receivedAt: number;
+}
+
 export default function App() {
   const [save, setSave] = useState<EvolutionSaveState>(() => loadSaveState());
   const [screen, setScreen] = useState<AppScreen>(() => {
@@ -194,6 +200,7 @@ export default function App() {
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [miniPause, setMiniPause] = useState<EventMiniPause | null>(null);
   const [hudFocusLevel, setHudFocusLevel] = useState<0 | 1 | 2 | 3>(0);
+  const [stage2GoInvite, setStage2GoInvite] = useState<Stage2GoInvite | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pauseImportRef = useRef<HTMLInputElement | null>(null);
@@ -562,6 +569,23 @@ export default function App() {
             return;
           }
 
+          if (ev.type === 'stage2_go') {
+            if (ev.fromId && ev.fromId === room.selfPlayerId) return;
+            if (!ev.fromId && room.isHost) return;
+            const inviteRoom = ev.room || room.roomCode;
+            const inviteByName = ev.byName?.trim() || 'Хост';
+            setStage2GoInvite({
+              room: inviteRoom,
+              byName: inviteByName,
+              receivedAt: Date.now(),
+            });
+            sim.showToast(
+              `${inviteByName} вышел на сушу! Нажмите кнопку сверху — комната #${inviteRoom}`,
+              4.8
+            );
+            return;
+          }
+
           if (ev.type === 'dna_share' && ev.fromId !== room.selfPlayerId) {
             if (!ev.toId || ev.toId === room.selfPlayerId) {
               sim.grantCoopAssistDna(ev.fromName, ev.dnaAmount, Math.round(ev.dnaAmount * 0.45));
@@ -826,31 +850,68 @@ export default function App() {
     setScreen('galaxy');
   }, []);
 
-  const buildCurrentStage2Payload = useCallback(() => {
-    const currentSave = saveRef.current;
-    const activeRoom =
-      mqttRoomRef.current && mqttRoomRef.current.getSnapshot().status === 'connected'
-        ? mqttRoomRef.current.roomCode
-        : coop.status === 'connected'
-          ? coop.roomCode
-          : null;
-    const liveDna = simRef.current ? simRef.current.getLocalCoopSnapshot().dna : hud.dna;
-    return buildStage2TransferPayload({
-      morphology: currentSave.morphology,
-      progress: currentSave.cellProgress,
-      liveDna,
-      coopRoomCode: activeRoom,
-    });
-  }, [coop.roomCode, coop.status, hud.dna]);
+  const buildCurrentStage2Payload = useCallback(
+    (overrides?: { room?: string; isHost?: boolean }) => {
+      const currentSave = saveRef.current;
+      const room = mqttRoomRef.current;
+      const activeRoom =
+        overrides?.room ??
+        (room && room.getSnapshot().status !== 'offline' && room.getSnapshot().status !== 'error'
+          ? room.roomCode
+          : coop.status !== 'offline' && coop.status !== 'error'
+            ? coop.roomCode
+            : null);
+      const isHost =
+        typeof overrides?.isHost === 'boolean'
+          ? overrides.isHost
+          : room
+            ? room.isHost
+            : coop.isHost;
+      const playerName =
+        coopProfileRef.current.name.trim() ||
+        currentSave.morphology.speciesName.trim() ||
+        'Игрок';
+      const liveDna = simRef.current ? simRef.current.getLocalCoopSnapshot().dna : hud.dna;
+      return buildStage2TransferPayload({
+        morphology: currentSave.morphology,
+        progress: currentSave.cellProgress,
+        liveDna,
+        coopRoomCode: activeRoom,
+        isHost,
+        playerName,
+      });
+    },
+    [coop.isHost, coop.roomCode, coop.status, hud.dna]
+  );
+
+  const activeCoopRoomCode =
+    coop.status !== 'offline' && coop.status !== 'error' ? coop.roomCode : null;
+  const activePlayerName =
+    coopProfile.name.trim() || save.morphology.speciesName.trim() || 'Игрок';
 
   const stage2Url = buildStage2Url(
     buildStage2TransferPayload({
       morphology: save.morphology,
       progress: save.cellProgress,
       liveDna: hud.dna,
-      coopRoomCode: coop.status === 'connected' ? coop.roomCode : null,
+      coopRoomCode: activeCoopRoomCode,
+      isHost: coop.isHost,
+      playerName: activePlayerName,
     })
   );
+
+  const partnerStage2GoUrl = stage2GoInvite
+    ? buildStage2Url(
+        buildStage2TransferPayload({
+          morphology: save.morphology,
+          progress: save.cellProgress,
+          liveDna: hud.dna,
+          coopRoomCode: stage2GoInvite.room,
+          isHost: false,
+          playerName: activePlayerName,
+        })
+      )
+    : '';
 
   const handleLaunchStage2 = useCallback(
     (anchorEl: HTMLAnchorElement) => {
@@ -861,10 +922,20 @@ export default function App() {
       stage2ReadyRef.current = true;
       const room = mqttRoomRef.current;
       if (room && room.getSnapshot().status === 'connected') {
+        const byName =
+          coopProfileRef.current.name.trim() || saveRef.current.morphology.speciesName;
+        if (room.isHost) {
+          room.publishEvent({
+            type: 'stage2_go',
+            room: room.roomCode,
+            byName,
+            fromId: room.selfPlayerId,
+          });
+        }
         room.publishEvent({
           type: 'stage2_ready',
           playerId: room.selfPlayerId,
-          name: coopProfileRef.current.name || saveRef.current.morphology.speciesName,
+          name: byName,
           dna: payload.dnaPoints,
         });
       }
@@ -874,7 +945,38 @@ export default function App() {
         return migrated;
       });
       simRef.current?.showToast(
-        `Переход на Этап 2: ДНК «${payload.speciesName}» передан в ссылку!`,
+        payload.room
+          ? `Переход на Этап 2 (комната #${payload.room}): ДНК «${payload.speciesName}» передан!`
+          : `Переход на Этап 2: ДНК «${payload.speciesName}» передан в ссылку!`,
+        3.2
+      );
+    },
+    [buildCurrentStage2Payload]
+  );
+
+  const handleLaunchPartnerStage2 = useCallback(
+    (anchorEl: HTMLAnchorElement, invite: Stage2GoInvite) => {
+      const payload = buildCurrentStage2Payload({ room: invite.room, isHost: false });
+      const freshUrl = buildStage2Url(payload);
+      anchorEl.href = freshUrl;
+
+      stage2ReadyRef.current = true;
+      const room = mqttRoomRef.current;
+      if (room && room.getSnapshot().status === 'connected') {
+        room.publishEvent({
+          type: 'stage2_ready',
+          playerId: room.selfPlayerId,
+          name: coopProfileRef.current.name.trim() || saveRef.current.morphology.speciesName,
+          dna: payload.dnaPoints,
+        });
+      }
+      setSave((prev) => {
+        const migrated = migrateCellToCreatureProgress(prev);
+        persistSaveState(migrated);
+        return migrated;
+      });
+      simRef.current?.showToast(
+        `Переход в 3D к ${invite.byName} (комната #${invite.room})!`,
         3.2
       );
     },
@@ -973,6 +1075,7 @@ export default function App() {
       mqttRoomRef.current = null;
     }
     setCoop(INITIAL_COOP);
+    setStage2GoInvite(null);
     simRef.current?.setCoopRole('solo');
     simRef.current?.setCoopPeers([]);
     if (typeof window !== 'undefined') {
@@ -1344,6 +1447,44 @@ export default function App() {
           onStartPlay={startPlaying}
           onClose={() => setCoopOpen(false)}
         />
+      )}
+
+      {/* Co-op Partner Stage 2 Transition Banner (triggered by Host's MQTT stage2_go event) */}
+      {stage2GoInvite && (
+        <div
+          data-testid="coop-stage2-go-banner"
+          role="region"
+          aria-label="Приглашение на сушу (Этап 2)"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[min(94vw,580px)] rounded-xl border-2 border-[#ffe899] bg-[#092432]/96 px-3.5 py-2.5 shadow-2xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <a
+              href={partnerStage2GoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="coop-stage2-go-link"
+              onClick={(e) => handleLaunchPartnerStage2(e.currentTarget, stage2GoInvite)}
+              className="flex-1 min-w-[200px] rounded-lg bg-[#e8b948] px-3.5 py-2 text-center text-xs sm:text-sm font-bold text-[#05161f] hover:bg-[#f5cb6e] transition-colors cursor-pointer"
+            >
+              {stage2GoInvite.byName} вышел на сушу! Перейти в 3D (комната #{stage2GoInvite.room})
+            </a>
+            <button
+              type="button"
+              onClick={() => handleCopyStage2Dna()}
+              className="rounded-lg border border-[#ffe38a]/40 bg-[#0d3042] px-2.5 py-2 text-xs font-semibold text-[#ffe8a3] hover:bg-[#15455c] whitespace-nowrap cursor-pointer"
+            >
+              JSON
+            </button>
+            <button
+              type="button"
+              aria-label="Скрыть приглашение на Этап 2"
+              onClick={() => setStage2GoInvite(null)}
+              className="rounded-lg border border-[#74d4d6]/25 bg-[#0a2330] px-2.5 py-2 text-xs font-bold text-[#b8dce0] hover:bg-[#133b4f] cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Milestone Mini-Pause Alert (Stratum Cleared / 1 Hour Before Night) — instant dismiss on any key or click */}

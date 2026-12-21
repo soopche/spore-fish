@@ -155,7 +155,7 @@ export const CellHud: React.FC<CellHudProps> = ({
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4"
+      className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-2 sm:p-4"
       data-testid="hud-root"
       data-focus-level={String(focusLevel)}
     >
@@ -192,18 +192,18 @@ export const CellHud: React.FC<CellHudProps> = ({
         ) : (
           <div
             data-testid="hud-vitals"
-            className="hud-surface rounded-xl px-3.5 py-2.5 min-w-[228px] max-w-[260px] shrink-0"
+            className="hud-surface rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 w-[156px] sm:w-auto sm:min-w-[228px] sm:max-w-[260px] shrink-0"
           >
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="font-display text-sm font-bold text-[#edfbf9] truncate max-w-[132px]">
+            <div className="flex items-baseline justify-between gap-2 sm:gap-3">
+              <span className="font-display text-xs sm:text-sm font-bold text-[#edfbf9] truncate max-w-[82px] sm:max-w-[132px]">
                 {speciesName}
               </span>
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#d8c494]">
+              <div className="flex items-baseline gap-1 sm:gap-1.5 shrink-0">
+                <span className="text-[9px] sm:text-[10px] font-semibold uppercase tracking-wider text-[#d8c494]">
                   ДНК
                 </span>
                 <span
-                  className="font-mono-num text-xl font-bold text-[#ffe38a] hud-text-stroke leading-none"
+                  className="font-mono-num text-base sm:text-xl font-bold text-[#ffe38a] hud-text-stroke leading-none"
                   data-testid="hud-dna"
                 >
                   {hud.dna}
@@ -212,10 +212,10 @@ export const CellHud: React.FC<CellHudProps> = ({
             </div>
 
             {/* Discrete Vitality Membrane Pips */}
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5" aria-label={`Здоровье ${hud.hp} из ${hud.maxHp}`}>
+            <div className="mt-1.5 sm:mt-2 flex items-center justify-between gap-1.5 sm:gap-2">
+              <div className="flex items-center gap-1 sm:gap-1.5" aria-label={`Здоровье ${hud.hp} из ${hud.maxHp}`}>
                 {sockets.map((state, idx) => (
-                  <svg key={idx} viewBox="0 0 24 24" className="h-5 w-5">
+                  <svg key={idx} viewBox="0 0 24 24" className="h-3.5 w-3.5 sm:h-5 sm:w-5">
                     <circle
                       cx="12"
                       cy="12"
@@ -261,22 +261,22 @@ export const CellHud: React.FC<CellHudProps> = ({
             </div>
 
             {/* Metabolism / Sprint Energy Bar */}
-            <div className="mt-2 flex items-center gap-2">
-              <span className="text-[10px] font-semibold text-[#8bbbc2] w-14">ЭНЕРГИЯ</span>
+            <div className="mt-1.5 sm:mt-2 flex items-center gap-1.5 sm:gap-2">
+              <span className="text-[9px] sm:text-[10px] font-semibold text-[#8bbbc2] w-11 sm:w-14">ЭНЕРГ.</span>
               <div className="h-1.5 flex-1 rounded-sm bg-[#04141d] overflow-hidden">
                 <div
                   className="h-full bg-[#5cd6f5]"
                   style={{ width: `${energyRatio * 100}%` }}
                 />
               </div>
-              <span className="font-mono-num text-[11px] text-[#a7dbe6] w-8 text-right">
+              <span className="font-mono-num text-[10px] sm:text-[11px] text-[#a7dbe6] w-7 sm:w-8 text-right">
                 {hud.energy}
               </span>
             </div>
 
             {/* Fatigue Bar */}
-            <div className="mt-1.5 flex items-center gap-2">
-              <span className="text-[10px] font-semibold text-[#8bbbc2] w-14">УСТАЛ.</span>
+            <div className="mt-1 sm:mt-1.5 flex items-center gap-1.5 sm:gap-2">
+              <span className="text-[9px] sm:text-[10px] font-semibold text-[#8bbbc2] w-11 sm:w-14">УСТАЛ.</span>
               <div className="h-1.5 flex-1 rounded-sm bg-[#04141d] overflow-hidden">
                 <div
                   className="h-full"
@@ -286,15 +286,15 @@ export const CellHud: React.FC<CellHudProps> = ({
                   }}
                 />
               </div>
-              <span className="font-mono-num text-[11px] text-[#d9d2ad] w-8 text-right" data-testid="hud-fatigue">
+              <span className="font-mono-num text-[10px] sm:text-[11px] text-[#d9d2ad] w-7 sm:w-8 text-right" data-testid="hud-fatigue">
                 {hud.fatigue}%
               </span>
             </div>
 
             {/* Late-stage Surface Breathing O2 Bar (Strata 7-8) */}
             {hud.needsBreathing && (
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[10px] font-semibold text-[#9ef2ff] w-14">ВОЗДУХ</span>
+              <div className="mt-1 sm:mt-1.5 flex items-center gap-1.5 sm:gap-2">
+                <span className="text-[9px] sm:text-[10px] font-semibold text-[#9ef2ff] w-11 sm:w-14">ВОЗДУХ</span>
                 <div className="h-1.5 flex-1 rounded-sm bg-[#04141d] overflow-hidden">
                   <div
                     className="h-full"
@@ -304,7 +304,7 @@ export const CellHud: React.FC<CellHudProps> = ({
                     }}
                   />
                 </div>
-                <span className="font-mono-num text-[11px] text-[#c2f7ff] w-8 text-right">
+                <span className="font-mono-num text-[10px] sm:text-[11px] text-[#c2f7ff] w-7 sm:w-8 text-right">
                   {hud.oxygen}
                 </span>
               </div>
@@ -347,8 +347,8 @@ export const CellHud: React.FC<CellHudProps> = ({
           </div>
         )}
 
-        {/* Center Day/Night Clock & Critical Alerts (Boss banner intentionally removed to keep view clear) */}
-        <div className="flex flex-col items-center gap-1.5 min-w-0 max-w-md text-center">
+        {/* Center Day/Night Clock & Critical Alerts — drops cleanly below top strip on narrow phones */}
+        <div className="fixed top-[106px] left-1/2 -translate-x-1/2 sm:static sm:translate-x-0 flex flex-col items-center gap-1 sm:gap-1.5 min-w-0 max-w-[92vw] sm:max-w-md text-center">
           {focusLevel < 2 && (
             <div
               data-testid="hud-day-clock"
@@ -461,7 +461,8 @@ export const CellHud: React.FC<CellHudProps> = ({
                 }`}
               >
                 <Dna className="h-3.5 w-3.5 text-[#ffe38a]" />
-                <span>Редактор [E]</span>
+                <span className="sm:hidden">Ред.</span>
+                <span className="hidden sm:inline">Редактор [E]</span>
               </button>
 
               <button
@@ -725,15 +726,15 @@ export const CellHud: React.FC<CellHudProps> = ({
             {focusLevel === 0 && (
               <div
                 data-testid="hud-evolution-bar"
-                className="hud-surface w-full max-w-2xl rounded-xl px-4 py-2.5"
+                className="hud-surface w-full max-w-2xl rounded-xl px-2.5 py-1.5 sm:px-4 sm:py-2.5"
               >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs">
+                  <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                     <span className="font-display font-bold text-[#e8fbf8] truncate" data-testid="hud-stratum">
                       Слой {hud.sizeTier}/8: {hud.stratumName}
                     </span>
-                    <span aria-hidden="true" className="text-[#69959a]">·</span>
-                    <span className="font-mono-num text-[#8ad8d6] whitespace-nowrap">
+                    <span aria-hidden="true" className="hidden sm:inline text-[#69959a]">·</span>
+                    <span className="hidden sm:inline font-mono-num text-[#8ad8d6] whitespace-nowrap">
                       {hud.tierLabel} ({hud.micronsLabel})
                     </span>
                   </div>
@@ -1002,7 +1003,7 @@ const AbilityButton: React.FC<{
         e.currentTarget.blur();
         onClick();
       }}
-      className={`relative overflow-hidden rounded-lg border px-3 py-1.5 text-left transition-colors whitespace-nowrap ${
+      className={`relative overflow-hidden rounded-lg border px-2 py-1.5 sm:px-3 sm:py-1.5 text-left transition-colors whitespace-nowrap ${
         active
           ? 'border-[#7df7b4] bg-[#134f38] text-[#dcffea] cursor-pointer'
           : unlocked
@@ -1016,9 +1017,9 @@ const AbilityButton: React.FC<{
           style={{ transform: `scaleY(${Math.min(1, cooldownRatio)})` }}
         />
       )}
-      <div className="relative z-10 flex items-center gap-2 text-xs">
+      <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs">
         <span
-          className="font-mono-num text-[10px] font-bold"
+          className="hidden sm:inline font-mono-num text-[10px] font-bold"
           style={{ color: unlocked ? accent : '#64858a' }}
         >
           [{keyLabel}]

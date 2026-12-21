@@ -1,18 +1,23 @@
 import { computeCellStats } from './organCatalog';
 import type { CellMorphology, CellStageProgress, DietType } from './types';
 
-export function normalizeStage2BaseUrl(url: string): string {
-  return url
+export const DEFAULT_STAGE2_URL = 'https://spore-man.vercel.app';
+
+export function normalizeStage2BaseUrl(url: string | undefined | null): string {
+  if (typeof url !== 'string') return DEFAULT_STAGE2_URL;
+  const cleaned = url
     .trim()
     .replace(/^(https?:\/\/)+/i, (m) => (m.toLowerCase().startsWith('http://') ? 'http://' : 'https://'))
     .replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(cleaned)) {
+    return DEFAULT_STAGE2_URL;
+  }
+  return cleaned;
 }
 
 const rawStage2Env = import.meta.env ? import.meta.env.VITE_STAGE2_URL : undefined;
 
-export const STAGE2_URL = normalizeStage2BaseUrl(
-  (typeof rawStage2Env === 'string' && rawStage2Env.trim()) || 'https://spore-man.vercel.app'
-);
+export const STAGE2_URL = normalizeStage2BaseUrl(rawStage2Env);
 
 export interface Stage2Traits {
   speed: number;
@@ -30,6 +35,8 @@ export interface Stage2TransferPayload {
   dnaPoints: number;
   traits: Stage2Traits;
   room?: string;
+  isHost?: boolean;
+  playerName?: string;
 }
 
 export interface BuildStage2PayloadInput {
@@ -39,6 +46,10 @@ export interface BuildStage2PayloadInput {
   liveDna?: number;
   /** Active co-op room code (only included when connected/active) */
   coopRoomCode?: string | null;
+  /** Whether the local player is the co-op room host (duplicated in JSON & URL when co-op is active) */
+  isHost?: boolean;
+  /** Local co-op display name (duplicated in JSON & URL when co-op is active) */
+  playerName?: string | null;
 }
 
 /**
@@ -48,7 +59,7 @@ export interface BuildStage2PayloadInput {
 export function buildStage2TransferPayload(
   input: BuildStage2PayloadInput
 ): Stage2TransferPayload {
-  const { morphology, progress, liveDna, coopRoomCode } = input;
+  const { morphology, progress, liveDna, coopRoomCode, isHost, playerName } = input;
   const computed = computeCellStats(morphology, {
     sizeTier: progress.sizeTier,
     upgrades: progress.upgrades,
@@ -63,8 +74,10 @@ export function buildStage2TransferPayload(
     computed.tentacleDamage
   );
 
+  const speciesName = morphology.speciesName.trim() || 'Акваспора';
+
   const payload: Stage2TransferPayload = {
-    speciesName: morphology.speciesName.trim() || 'Акваспора',
+    speciesName,
     diet: computed.diet,
     primaryColor: morphology.primaryColor,
     secondaryColor: morphology.secondaryColor,
@@ -81,6 +94,9 @@ export function buildStage2TransferPayload(
   const cleanRoom = typeof coopRoomCode === 'string' ? coopRoomCode.trim() : '';
   if (cleanRoom) {
     payload.room = cleanRoom;
+    payload.isHost = Boolean(isHost);
+    payload.playerName =
+      (typeof playerName === 'string' && playerName.trim()) || speciesName;
   }
 
   return payload;
@@ -124,7 +140,8 @@ export function decodeStage2Payload(encoded: string): Stage2TransferPayload {
 
 /**
  * Builds the final Stage 2 transition URL:
- * `${STAGE2_URL}/?from=${encodeURIComponent(origin)}#dna=${encoded}`
+ * - Solo: `${STAGE2_URL}/?from=${encodeURIComponent(origin)}#dna=${encoded}`
+ * - Active co-op: `${STAGE2_URL}/?room=${room}&host=${1|0}&name=${name}&from=${origin}#dna=${encoded}`
  */
 export function buildStage2Url(
   payload: Stage2TransferPayload,
@@ -135,6 +152,16 @@ export function buildStage2Url(
     options?.origin ??
     (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
   const encoded = encodeStage2Payload(payload);
+
+  const cleanRoom = typeof payload.room === 'string' ? payload.room.trim() : '';
+  if (cleanRoom) {
+    const hostFlag = payload.isHost ? '1' : '0';
+    const playerName =
+      (typeof payload.playerName === 'string' && payload.playerName.trim()) ||
+      payload.speciesName;
+    return `${rawBase}/?room=${encodeURIComponent(cleanRoom)}&host=${hostFlag}&name=${encodeURIComponent(playerName)}&from=${encodeURIComponent(origin)}#dna=${encoded}`;
+  }
+
   return `${rawBase}/?from=${encodeURIComponent(origin)}#dna=${encoded}`;
 }
 

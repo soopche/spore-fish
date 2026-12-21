@@ -20,6 +20,7 @@ import {
   reconcileSharedShelters,
   resolvePrimaryBrokerUrl,
   type MqttPlayerState,
+  type MqttRoomEvent,
   type MqttWorldShelterStrip,
   type MqttWorldSnapshot,
 } from './mqttRoom';
@@ -223,4 +224,18 @@ test('electAuthoritativeHostId deterministically elects the same single Host acr
   // After peerA disconnects, remaining peers deterministically agree on peerB!
   assert.equal(electAuthoritativeHostId(peerB, [peerC]), peerB);
   assert.equal(electAuthoritativeHostId(peerC, [peerB]), peerB);
+});
+
+test('stage2_go event carries room code and host name over the room events topic', () => {
+  const topics = getRoomTopics('30');
+  const goEvent: MqttRoomEvent = {
+    type: 'stage2_go',
+    room: '30',
+    byName: 'Артур',
+    fromId: 'p_host_1',
+  };
+  assert.equal(topics.events, `${MQTT_TOPIC_PREFIX}/room/30/events`);
+  assert.equal(goEvent.type, 'stage2_go');
+  assert.equal(goEvent.room, '30');
+  assert.equal(goEvent.byName, 'Артур');
 });

@@ -150,6 +150,12 @@ export type MqttRoomEvent =
       dna: number;
     }
   | {
+      type: 'stage2_go';
+      room: string;
+      byName: string;
+      fromId?: string;
+    }
+  | {
       type: 'dna_share';
       fromId: string;
       fromName: string;
@@ -634,6 +640,20 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
           if (prev) {
             peers.set(ev.playerId, { ...prev, stage2Ready: true, updatedAt: Date.now() });
             emitPeers();
+          }
+          options.onEvent?.(ev);
+        }
+        return;
+      }
+
+      if (ev.type === 'stage2_go') {
+        if (!ev.fromId || ev.fromId !== selfPlayerId) {
+          if (ev.fromId) {
+            const prev = peers.get(ev.fromId);
+            if (prev) {
+              peers.set(ev.fromId, { ...prev, stage2Ready: true, updatedAt: Date.now() });
+              emitPeers();
+            }
           }
           options.onEvent?.(ev);
         }

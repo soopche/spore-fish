@@ -156,7 +156,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
   const [placingType, setPlacingType] = useState<OrganType | null>(null);
   const [selectedOrganId, setSelectedOrganId] = useState<string | null>(null);
   const [symmetry, setSymmetry] = useState<boolean>(true);
-  const [editorTab, setEditorTab] = useState<'organs' | 'genes' | 'body'>('organs');
+  const [editorTab, setEditorTab] = useState<'organs' | 'genes' | 'body' | 'stats'>('organs');
   const [previewMorphStage, setPreviewMorphStage] = useState<MorphStage>(() =>
     getMorphStageForTier(sizeTier)
   );
@@ -223,7 +223,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
 
       const cx = w * 0.5;
       const cy = h * 0.5;
-      const previewRadius = Math.min(w, h) * 0.21;
+      const previewRadius = Math.min(w, h) * (h < 260 ? 0.27 : 0.21);
 
       ctx.beginPath();
       ctx.arc(cx, cy, previewRadius * 1.95, 0, Math.PI * 2);
@@ -290,7 +290,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
     const rect = canvas.getBoundingClientRect();
     const cx = rect.width * 0.5;
     const cy = rect.height * 0.5;
-    const previewRadius = Math.min(rect.width, rect.height) * 0.21;
+    const previewRadius = Math.min(rect.width, rect.height) * (rect.height < 260 ? 0.27 : 0.21);
     const dx = clientX - rect.left - cx;
     const dy = clientY - rect.top - cy;
     pointerWorldRef.current = { x: dx, y: dy };
@@ -351,7 +351,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
 
     // Otherwise hit-test existing organs (including protruding limb shafts!) to select & drag
     let hitId: string | null = null;
-    let bestDist = 0.42;
+    let bestDist = e.pointerType === 'touch' ? 0.56 : 0.42;
     for (const org of morphology.organs) {
       const rootDist = Math.hypot(org.localX - lx, org.localY - ly);
       let d = rootDist;
@@ -792,16 +792,158 @@ export const CellEditor: React.FC<CellEditorProps> = ({
     morphology.morphStyle?.tailFinStyle ?? (sizeTier >= 6 ? 'fish' : 'none');
   const currentShowScales = morphology.morphStyle?.showScales !== false;
 
+  const renderStatsPanelContent = () => (
+    <>
+      <h3 className="font-display text-sm font-bold text-[#e6f7f5]">Параметры организма</h3>
+      <p className="mt-1 text-xs text-[#8db6ba]">
+        Органы напрямую влияют на физику жгутиков, манёвренность и обзор.
+      </p>
+
+      <div className="mt-3.5 space-y-3">
+        <StatBar
+          label={`Скорость (лимит слоя ${sizeTier}: ${stats.stratumSpeedCap})`}
+          value={stats.maxSpeed}
+          max={480}
+          unit="мкм/с"
+          color="#3ad1c1"
+        />
+        <StatBar label="Манёвренность" value={Math.round(stats.turnRate * 12)} max={100} unit="%" color="#66e0a8" />
+        <StatBar label="Укус, шипы и лапы" value={stats.biteDamage + stats.spikeDamage + stats.limbDamage} max={200} unit="ур." color="#f0785a" />
+        {stats.hasSpitter && (
+          <StatBar label="Дальний плевок [R]" value={stats.spitDamage} max={120} unit="ур." color="#d8ff78" />
+        )}
+        <StatBar label="Прочность (HP)" value={stats.maxHp} max={420} unit="HP" color="#7ac4ff" />
+        <StatBar label="Запас энергии" value={stats.maxEnergy} max={200} unit="эн." color="#7df7b4" />
+        <StatBar
+          label="Чёткость зрения (глаза)"
+          value={Math.round(stats.visionClarity * 100)}
+          max={100}
+          unit="%"
+          color="#7bf1d8"
+        />
+        <StatBar label="Дальность радара" value={stats.radarRange} max={1600} unit="мкм" color="#ffe38a" />
+      </div>
+
+      <div className="mt-4 border-t border-[#74d4d6]/15 pt-3.5 space-y-2 text-xs">
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Потолок скорости слоя</span>
+          <span className="font-mono-num font-bold text-[#7bf1d8]" data-testid="editor-speed-cap">
+            {stats.maxSpeed} / {stats.stratumSpeedCap} мкм/с
+          </span>
+        </div>
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Масса и баланс</span>
+          <span
+            className={`font-mono-num font-bold ${
+              stats.speedPenaltyPct > 0 ? 'text-[#ffba78]' : 'text-[#7bf1d8]'
+            }`}
+            data-testid="editor-mass-penalty"
+          >
+            {stats.speedPenaltyPct > 0
+              ? `${stats.totalMass} (−${stats.speedPenaltyPct}% скор.)`
+              : `${stats.totalMass} (лёгкая)`}
+          </span>
+        </div>
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Органы управления</span>
+          <span className="font-mono-num font-bold text-[#7bf1d8]">Ур. {stats.controlTier} / 5</span>
+        </div>
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Тип питания</span>
+          <span className="font-semibold text-[#e6f7f5]">{DIET_LABELS[stats.diet]}</span>
+        </div>
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Жгутиков / Ресничек / Помп</span>
+          <span className="font-mono-num text-[#e6f7f5]">
+            {stats.flagellaCount} / {stats.ciliaCount} / {stats.jetCount}
+          </span>
+        </div>
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Активные навыки</span>
+          <span className="text-right text-[#ffe38a]">
+            {[
+              stats.hasDash ? 'Рывок [Пробел]' : null,
+              stats.hasSpitter ? 'Плевок [R]' : null,
+              stats.hasPoison ? 'Яд [Q]' : null,
+              stats.hasElectric ? 'Ток [F]' : null,
+            ]
+              .filter(Boolean)
+              .join(', ') || 'Базовый'}
+          </span>
+        </div>
+        {stats.hpRegenPerSec > 0 && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Регенерация тканей</span>
+            <span className="font-mono-num font-bold text-[#ff8ea8]">
+              +{stats.hpRegenPerSec.toFixed(1)} HP/с
+            </span>
+          </div>
+        )}
+        {stats.solarRegen > 0 && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Фотосинтез (днём)</span>
+            <span className="font-mono-num font-bold text-[#7df7b4]">
+              +{stats.solarRegen.toFixed(1)}/с
+            </span>
+          </div>
+        )}
+        {stats.maxOxygen > 100 && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Запас воздуха O₂</span>
+            <span className="font-mono-num font-bold text-[#9cf4ff]">
+              {stats.maxOxygen} ед.
+            </span>
+          </div>
+        )}
+        {stats.fatigueResistance > 0 && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Стойкость усталости</span>
+            <span className="font-mono-num font-bold text-[#9cf5c8]">
+              −{Math.round(stats.fatigueResistance * 100)}%
+            </span>
+          </div>
+        )}
+        {stats.nightVision > 0 && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Ночное зрение</span>
+            <span className="font-mono-num font-bold text-[#9be8ff]">
+              +{Math.round(stats.nightVision * 100)}%
+            </span>
+          </div>
+        )}
+        {(stats.finCount > 0 || stats.armCount > 0 || stats.legCount > 0) && (
+          <div className="flex justify-between text-[#a8cfd2]">
+            <span>Плавники / Руки / Ноги</span>
+            <span className="font-mono-num font-bold text-[#ffe38a]">
+              {stats.finCount} / {stats.armCount} / {stats.legCount}
+            </span>
+          </div>
+        )}
+        <div className="flex justify-between text-[#a8cfd2]">
+          <span>Открыто органов</span>
+          <span className="font-mono-num font-semibold text-[#e6f7f5]">
+            {unlockedOrgans.length} / {ORGAN_LIST.length}
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-auto pt-4 text-xs text-[#7fa7ab]">
+        Установлено органов: <span className="font-mono-num text-[#d8f3f2]">{morphology.organs.length}</span> ·
+        Возврат ДНК при удалении: 100%
+      </div>
+    </>
+  );
+
   return (
     <div
-      className="fixed inset-0 z-30 flex flex-col bg-[#061822] text-[#e6f4f1]"
+      className="fixed inset-0 z-30 flex flex-col bg-[#061822] text-[#e6f4f1] overflow-hidden"
       role="dialog"
       aria-label="Редактор клетки"
     >
-      {/* Top Editor Strip */}
-      <div className="flex items-center justify-between gap-4 border-b border-[#74d4d6]/20 bg-[#07202d] px-5 py-3">
-        <div className="flex items-center gap-4 min-w-0">
-          <h2 className="font-display text-lg font-bold tracking-tight text-[#e8fbf8] whitespace-nowrap">
+      {/* Top Editor Strip — responsive compact 2-row on Android phones, single-row on desktop */}
+      <div className="flex flex-wrap items-center justify-between gap-2 lg:gap-4 border-b border-[#74d4d6]/20 bg-[#07202d] px-2.5 py-2 lg:px-5 lg:py-3 shrink-0">
+        <div className="flex items-center gap-2 lg:gap-4 min-w-0 flex-1 lg:flex-initial">
+          <h2 className="hidden lg:block font-display text-lg font-bold tracking-tight text-[#e8fbf8] whitespace-nowrap">
             Редактор клетки
           </h2>
           <input
@@ -809,19 +951,19 @@ export const CellEditor: React.FC<CellEditorProps> = ({
             aria-label="Название вида"
             value={morphology.speciesName}
             onChange={(e) => setMorphology((p) => ({ ...p, speciesName: e.target.value.slice(0, 24) }))}
-            className="w-44 rounded-md border border-[#74d4d6]/25 bg-[#04141d] px-3 py-1.5 text-sm font-medium text-[#e6f4f1] focus:border-[#5de0cf] focus:outline-none"
+            className="min-w-0 flex-1 sm:flex-initial sm:w-44 rounded-md border border-[#74d4d6]/25 bg-[#04141d] px-2.5 py-1.5 text-xs sm:text-sm font-medium text-[#e6f4f1] focus:border-[#5de0cf] focus:outline-none"
           />
-          <div className="hidden md:flex items-center gap-2 text-xs text-[#9ec7c9]">
+          <div className="hidden md:flex items-center gap-2 text-xs text-[#9ec7c9] whitespace-nowrap">
             <span>Диета: {DIET_LABELS[stats.diet]}</span>
             <span aria-hidden="true">·</span>
-            <span>Уровень управления: {stats.controlTier}/5</span>
+            <span>Упр.: {stats.controlTier}/5</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2 rounded-md border border-[#f5cb6e]/35 bg-[#122d38] px-3 py-1.5">
-            <span className="text-xs font-medium text-[#d8c494]">ДНК</span>
-            <span className="font-mono-num text-base font-bold text-[#ffe38a]" data-testid="editor-dna">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 lg:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 rounded-md border border-[#f5cb6e]/35 bg-[#122d38] px-2 py-1 lg:px-3 lg:py-1.5">
+            <span className="text-[10px] lg:text-xs font-medium text-[#d8c494]">ДНК</span>
+            <span className="font-mono-num text-sm lg:text-base font-bold text-[#ffe38a]" data-testid="editor-dna">
               {dna}
             </span>
           </div>
@@ -829,41 +971,45 @@ export const CellEditor: React.FC<CellEditorProps> = ({
           <button
             type="button"
             onClick={() => setSymmetry((s) => !s)}
-            className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            aria-label={`Симметрия: ${symmetry ? 'ВКЛ' : 'ВЫКЛ'}`}
+            className={`flex items-center gap-1 rounded-md border px-2 py-1.5 lg:px-3 text-[11px] lg:text-xs font-semibold transition-colors whitespace-nowrap ${
               symmetry
                 ? 'border-[#5de0cf]/60 bg-[#134652] text-[#bffcf2]'
                 : 'border-[#74d4d6]/20 bg-[#08222f] text-[#8eb4b8]'
             }`}
           >
-            <FlipHorizontal2 className="h-3.5 w-3.5" />
-            Симметрия: {symmetry ? 'ВКЛ' : 'ВЫКЛ'}
+            <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="sm:hidden">{symmetry ? 'Симм' : '1×'}</span>
+            <span className="hidden sm:inline">Симметрия: {symmetry ? 'ВКЛ' : 'ВЫКЛ'}</span>
           </button>
 
           <button
             type="button"
             onClick={onCancel}
-            className="flex items-center gap-1.5 rounded-md border border-[#74d4d6]/25 bg-[#08222f] px-3 py-1.5 text-xs font-semibold text-[#b8d8da] hover:bg-[#0e3242] whitespace-nowrap"
+            aria-label="Отмена"
+            className="flex items-center gap-1 rounded-md border border-[#74d4d6]/25 bg-[#08222f] px-2 py-1.5 lg:px-3 text-[11px] lg:text-xs font-semibold text-[#b8d8da] hover:bg-[#0e3242] whitespace-nowrap"
           >
-            <Undo2 className="h-3.5 w-3.5" />
-            Отмена
+            <Undo2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Отмена</span>
           </button>
 
           <button
             type="button"
             onClick={() => onApply(morphology, dna, upgrades)}
-            className="flex items-center gap-1.5 rounded-md bg-[#2bb6a8] px-4 py-1.5 text-xs font-bold text-[#04171e] hover:bg-[#3ad1c1] transition-colors whitespace-nowrap"
+            className="flex items-center gap-1 rounded-md bg-[#2bb6a8] px-2.5 py-1.5 lg:px-4 text-xs font-bold text-[#04171e] hover:bg-[#3ad1c1] transition-colors whitespace-nowrap"
           >
-            <Check className="h-4 w-4" />
-            Применить и в воду
+            <Check className="h-4 w-4 shrink-0" />
+            <span className="sm:hidden">Готово</span>
+            <span className="hidden sm:inline">Применить и в воду</span>
           </button>
         </div>
       </div>
 
-      {/* Main 3-Column Editor Workspace */}
-      <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-[310px_1fr_290px]">
-        {/* Left Panel: Organelles, Cell Genes & Body Styling */}
-        <aside className="flex flex-col min-h-0 border-r border-[#74d4d6]/15 bg-[#071c27]">
-          <div className="grid grid-cols-3 border-b border-[#74d4d6]/15 p-2 gap-1">
+      {/* Main Workspace: Mobile/Android = compact live preview TOP + spacious tabs BOTTOM; Desktop = 3-column grid */}
+      <div className="flex flex-col flex-1 min-h-0 lg:grid lg:grid-cols-[310px_1fr_290px]">
+        {/* Left/Bottom Panel: Organelles, Cell Genes, Body Styling (+ mobile-only Stats tab) */}
+        <aside className="order-2 lg:order-1 flex flex-col flex-1 min-h-0 lg:border-r border-[#74d4d6]/15 bg-[#071c27]">
+          <div className="grid grid-cols-4 lg:grid-cols-3 border-b border-[#74d4d6]/15 p-1.5 lg:p-2 gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setEditorTab('organs')}
@@ -899,12 +1045,28 @@ export const CellEditor: React.FC<CellEditorProps> = ({
             >
               Форма
             </button>
+            <button
+              type="button"
+              data-testid="editor-tab-stats"
+              onClick={() => setEditorTab('stats')}
+              className={`lg:hidden rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                editorTab === 'stats'
+                  ? 'bg-[#134454] text-[#7bf1d8]'
+                  : 'text-[#8ab5b8] hover:text-[#7bf1d8]'
+              }`}
+            >
+              Парам.
+            </button>
           </div>
 
-          {editorTab === 'organs' ? (
+          {editorTab === 'stats' ? (
+            <div className="flex-1 overflow-y-auto bio-scroll p-3.5 flex flex-col lg:hidden">
+              {renderStatsPanelContent()}
+            </div>
+          ) : editorTab === 'organs' ? (
             <>
               <div
-                className={`grid gap-1 border-b border-[#74d4d6]/15 px-2 py-2 ${
+                className={`grid gap-1 border-b border-[#74d4d6]/15 px-2 py-2 shrink-0 ${
                   visibleCategoryTabs.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
                 }`}
               >
@@ -914,7 +1076,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                     type="button"
                     data-testid={`organ-cat-${cat.id}`}
                     onClick={() => setActiveCategory(cat.id)}
-                    className={`rounded px-0.5 py-1.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    className={`rounded px-0.5 py-2 lg:py-1.5 text-[11px] lg:text-[10px] font-semibold transition-colors whitespace-nowrap ${
                       effectiveCategory === cat.id
                         ? 'bg-[#2bb6a8] text-[#04171e]'
                         : 'bg-[#0b2836] text-[#9ac2c5] hover:bg-[#113747]'
@@ -925,7 +1087,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                 ))}
               </div>
 
-              <div className="flex-1 overflow-y-auto bio-scroll p-3 space-y-2">
+              <div className="flex-1 overflow-y-auto bio-scroll p-2.5 lg:p-3 space-y-2">
                 {visibleOrgans.map((organ) => {
                   const unlocked = unlockedSet.has(organ.type);
                   const isPlacing = placingType === organ.type;
@@ -1417,63 +1579,72 @@ export const CellEditor: React.FC<CellEditorProps> = ({
           )}
         </aside>
 
-        {/* Center Live Animated Microscopy Preview */}
-        <main className="relative flex flex-col min-h-[280px] bg-[#051721]">
-          <canvas
-            ref={canvasRef}
-            data-testid="cell-editor-canvas"
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            className={`h-full w-full ${placingType ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
-          />
+        {/* Center/Top Live Animated Microscopy Preview — compact top strip on Android phones, full center canvas on desktop */}
+        <main className="order-1 lg:order-2 relative flex flex-col shrink-0 lg:shrink lg:min-h-[280px] bg-[#051721] border-b lg:border-b-0 border-[#74d4d6]/20">
+          <div className="relative h-[188px] sm:h-[225px] lg:h-full w-full">
+            <canvas
+              ref={canvasRef}
+              data-testid="cell-editor-canvas"
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              className={`block h-full w-full touch-none ${placingType ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
+            />
 
-          {/* Top placement guidance + Stage 6-8 Evolution Morphogenesis Preview Bar */}
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 max-w-[94%]">
-            <div className="pointer-events-none rounded-md bg-[#061c27]/90 border border-[#74d4d6]/25 px-3.5 py-1.5 text-xs text-[#cceced] text-center">
-              {feedback ??
-                (placingType
-                  ? `Кликните по мембране, чтобы прикрепить: ${ORGAN_CATALOG[placingType].name}`
-                  : 'Перетаскивайте органы по мембране мышью или выберите новый орган слева')}
-            </div>
-            {visibleMorphModes.length > 1 && (
-              <div className="flex flex-wrap items-center justify-center gap-1 rounded-md border border-[#74d4d6]/20 bg-[#061c27]/92 p-1">
-                <span className="px-1.5 text-[10px] font-semibold text-[#89b5b9] whitespace-nowrap">
-                  Форма:
-                </span>
-                {visibleMorphModes.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    data-testid={`morph-preview-${m.id}`}
-                    onClick={() => setPreviewMorphStage(m.id)}
-                    className={`rounded px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                      previewMorphStage === m.id
-                        ? 'bg-[#2bb6a8] text-[#04171e]'
-                        : 'text-[#9cc5c8] hover:bg-[#103445]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-                {sizeTier >= 6 && (
-                  <button
-                    type="button"
-                    data-testid="open-morph-customizer-btn"
-                    onClick={() => setEditorTab('body')}
-                    className="ml-1 rounded border border-[#ffe38a]/40 bg-[#183842] px-2 py-0.5 text-[10px] font-semibold text-[#ffe38a] hover:bg-[#234d5b] whitespace-nowrap cursor-pointer"
-                  >
-                    Настроить морду/хвост
-                  </button>
-                )}
+            {/* Top placement guidance + Stage 6-8 Evolution Morphogenesis Preview Bar */}
+            <div className="absolute top-2 lg:top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 lg:gap-2 max-w-[96%]">
+              <div
+                className={`pointer-events-none rounded-md bg-[#061c27]/90 border border-[#74d4d6]/25 px-2.5 py-1 lg:px-3.5 lg:py-1.5 text-[11px] lg:text-xs text-[#cceced] text-center ${
+                  feedback || placingType ? 'block' : 'hidden lg:block'
+                }`}
+              >
+                {feedback ??
+                  (placingType
+                    ? `Нажмите на клетку: ${ORGAN_CATALOG[placingType].name}`
+                    : 'Перетаскивайте органы по мембране мышью или выберите новый орган слева')}
               </div>
-            )}
+              {visibleMorphModes.length > 1 && (
+                <div className="flex flex-wrap items-center justify-center gap-1 rounded-md border border-[#74d4d6]/20 bg-[#061c27]/92 p-1">
+                  <span className="hidden sm:inline px-1.5 text-[10px] font-semibold text-[#89b5b9] whitespace-nowrap">
+                    Форма:
+                  </span>
+                  {visibleMorphModes.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-testid={`morph-preview-${m.id}`}
+                      onClick={() => setPreviewMorphStage(m.id)}
+                      className={`rounded px-1.5 sm:px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        previewMorphStage === m.id
+                          ? 'bg-[#2bb6a8] text-[#04171e]'
+                          : 'text-[#9cc5c8] hover:bg-[#103445]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                  {sizeTier >= 6 && (
+                    <button
+                      type="button"
+                      data-testid="open-morph-customizer-btn"
+                      onClick={() => setEditorTab('body')}
+                      className="rounded border border-[#ffe38a]/40 bg-[#183842] px-1.5 sm:px-2 py-0.5 text-[10px] font-semibold text-[#ffe38a] hover:bg-[#234d5b] whitespace-nowrap cursor-pointer"
+                    >
+                      Морда/хвост
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Selected Organ Controls with live DNA cost & size tradeoff */}
+          {/* Selected Organ Controls — inline strip BELOW preview on mobile so cell stays 100% visible, floating overlay on desktop */}
           {selectedOrgan && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-3 rounded-lg border border-[#ffe38a]/35 bg-[#082230]/95 px-4 py-2.5 max-w-[92%]">
-              <div className="flex items-center gap-2 whitespace-nowrap">
+            <div
+              data-testid="selected-organ-bar"
+              className="w-full lg:w-auto lg:max-w-[92%] lg:absolute lg:bottom-4 lg:left-1/2 lg:-translate-x-1/2 flex flex-wrap items-center justify-center gap-2 lg:gap-3 lg:rounded-lg border-t lg:border border-[#ffe38a]/35 bg-[#082230]/96 px-2.5 py-2 lg:px-4 lg:py-2.5"
+            >
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
                 <span className="text-xs font-bold text-[#ffe38a]">
                   {ORGAN_CATALOG[selectedOrgan.type].name}
                 </span>
@@ -1487,7 +1658,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
               <button
                 type="button"
                 onClick={() => handleRotateSelected(-0.35)}
-                className="flex items-center gap-1 rounded bg-[#12394a] px-2.5 py-1 text-xs font-medium text-[#d6f5f5] hover:bg-[#1b4e63]"
+                className="flex items-center gap-1 rounded bg-[#12394a] px-2 py-1 lg:px-2.5 text-xs font-medium text-[#d6f5f5] hover:bg-[#1b4e63]"
               >
                 <RotateCw className="h-3 w-3 -scale-x-100" />
                 -20°
@@ -1495,13 +1666,13 @@ export const CellEditor: React.FC<CellEditorProps> = ({
               <button
                 type="button"
                 onClick={() => handleRotateSelected(0.35)}
-                className="flex items-center gap-1 rounded bg-[#12394a] px-2.5 py-1 text-xs font-medium text-[#d6f5f5] hover:bg-[#1b4e63]"
+                className="flex items-center gap-1 rounded bg-[#12394a] px-2 py-1 lg:px-2.5 text-xs font-medium text-[#d6f5f5] hover:bg-[#1b4e63]"
               >
                 <RotateCw className="h-3 w-3" />
                 +20°
               </button>
-              <label className="flex items-center gap-2 text-xs text-[#a9d1d4]">
-                <span>Размер</span>
+              <label className="flex items-center gap-1.5 text-xs text-[#a9d1d4]">
+                <span className="hidden sm:inline">Размер</span>
                 <input
                   type="range"
                   aria-label="Размер органа"
@@ -1510,7 +1681,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                   step={0.05}
                   value={selectedOrgan.scale}
                   onChange={(e) => handleScaleSelected(Number(e.target.value))}
-                  className="w-24 accent-[#ffe38a]"
+                  className="w-20 sm:w-24 accent-[#ffe38a]"
                 />
                 <span className="font-mono-num text-[11px] font-bold text-[#ffe38a] w-9">
                   {Math.round(selectedOrgan.scale * 100)}%
@@ -1526,167 +1697,31 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                 Удалить
               </button>
               {selectedSwapOptions.length > 0 && (
-                <div className="w-full flex flex-wrap items-center justify-center gap-1.5 border-t border-[#74d4d6]/15 pt-2">
-                  <span className="text-[11px] text-[#9ec7ca]">Заменить на:</span>
+                <div className="w-full flex flex-wrap items-center justify-center gap-1.5 border-t border-[#74d4d6]/15 pt-1.5">
+                  <span className="text-[11px] text-[#9ec7ca]">Заменить:</span>
                   {selectedSwapOptions.map((opt) => (
                     <button
                       key={opt.type}
                       type="button"
                       data-testid={`swap-organ-${opt.type}`}
                       onClick={() => handleSwapSelectedType(opt.type)}
-                      className="rounded border border-[#74d4d6]/30 bg-[#0f3444] px-2 py-0.5 text-[11px] font-semibold text-[#d2fcf5] hover:bg-[#184b61] cursor-pointer"
+                      className="rounded border border-[#74d4d6]/30 bg-[#0f3444] px-2 py-1 lg:py-0.5 text-[11px] font-semibold text-[#d2fcf5] hover:bg-[#184b61] cursor-pointer"
                     >
                       {opt.name}
                     </button>
                   ))}
                 </div>
               )}
-              <div className="w-full text-center text-[11px] text-[#92bcc1]">
+              <div className="hidden lg:block w-full text-center text-[11px] text-[#92bcc1]">
                 Крупнее орган = выше урон и цена ДНК, но больше масса и ниже скорость · Del удаляет выбранное
               </div>
             </div>
           )}
         </main>
 
-        {/* Right Panel: Real-time Hydrodynamics & Control Evolution Telemetry */}
-        <aside className="flex flex-col border-l border-[#74d4d6]/15 bg-[#071c27] p-4 overflow-y-auto bio-scroll">
-          <h3 className="font-display text-sm font-bold text-[#e6f7f5]">Параметры организма</h3>
-          <p className="mt-1 text-xs text-[#8db6ba]">
-            Органы напрямую влияют на физику жгутиков, манёвренность и обзор.
-          </p>
-
-          <div className="mt-4 space-y-3">
-            <StatBar
-              label={`Скорость (лимит слоя ${sizeTier}: ${stats.stratumSpeedCap})`}
-              value={stats.maxSpeed}
-              max={480}
-              unit="мкм/с"
-              color="#3ad1c1"
-            />
-            <StatBar label="Манёвренность" value={Math.round(stats.turnRate * 12)} max={100} unit="%" color="#66e0a8" />
-            <StatBar label="Укус, шипы и лапы" value={stats.biteDamage + stats.spikeDamage + stats.limbDamage} max={200} unit="ур." color="#f0785a" />
-            {stats.hasSpitter && (
-              <StatBar label="Дальний плевок [R]" value={stats.spitDamage} max={120} unit="ур." color="#d8ff78" />
-            )}
-            <StatBar label="Прочность (HP)" value={stats.maxHp} max={420} unit="HP" color="#7ac4ff" />
-            <StatBar label="Запас энергии" value={stats.maxEnergy} max={200} unit="эн." color="#7df7b4" />
-            <StatBar
-              label="Чёткость зрения (глаза)"
-              value={Math.round(stats.visionClarity * 100)}
-              max={100}
-              unit="%"
-              color="#7bf1d8"
-            />
-            <StatBar label="Дальность радара" value={stats.radarRange} max={1600} unit="мкм" color="#ffe38a" />
-          </div>
-
-          <div className="mt-5 border-t border-[#74d4d6]/15 pt-4 space-y-2 text-xs">
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Потолок скорости слоя</span>
-              <span className="font-mono-num font-bold text-[#7bf1d8]" data-testid="editor-speed-cap">
-                {stats.maxSpeed} / {stats.stratumSpeedCap} мкм/с
-              </span>
-            </div>
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Масса и баланс</span>
-              <span
-                className={`font-mono-num font-bold ${
-                  stats.speedPenaltyPct > 0 ? 'text-[#ffba78]' : 'text-[#7bf1d8]'
-                }`}
-                data-testid="editor-mass-penalty"
-              >
-                {stats.speedPenaltyPct > 0
-                  ? `${stats.totalMass} (−${stats.speedPenaltyPct}% скор.)`
-                  : `${stats.totalMass} (лёгкая)`}
-              </span>
-            </div>
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Органы управления</span>
-              <span className="font-mono-num font-bold text-[#7bf1d8]">Ур. {stats.controlTier} / 5</span>
-            </div>
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Тип питания</span>
-              <span className="font-semibold text-[#e6f7f5]">{DIET_LABELS[stats.diet]}</span>
-            </div>
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Жгутиков / Ресничек / Помп</span>
-              <span className="font-mono-num text-[#e6f7f5]">
-                {stats.flagellaCount} / {stats.ciliaCount} / {stats.jetCount}
-              </span>
-            </div>
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Активные навыки</span>
-              <span className="text-right text-[#ffe38a]">
-                {[
-                  stats.hasDash ? 'Рывок [Пробел]' : null,
-                  stats.hasSpitter ? 'Плевок [R]' : null,
-                  stats.hasPoison ? 'Яд [Q]' : null,
-                  stats.hasElectric ? 'Ток [F]' : null,
-                ]
-                  .filter(Boolean)
-                  .join(', ') || 'Базовый'}
-              </span>
-            </div>
-            {stats.hpRegenPerSec > 0 && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Регенерация тканей</span>
-                <span className="font-mono-num font-bold text-[#ff8ea8]">
-                  +{stats.hpRegenPerSec.toFixed(1)} HP/с
-                </span>
-              </div>
-            )}
-            {stats.solarRegen > 0 && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Фотосинтез (днём)</span>
-                <span className="font-mono-num font-bold text-[#7df7b4]">
-                  +{stats.solarRegen.toFixed(1)}/с
-                </span>
-              </div>
-            )}
-            {stats.maxOxygen > 100 && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Запас воздуха O₂</span>
-                <span className="font-mono-num font-bold text-[#9cf4ff]">
-                  {stats.maxOxygen} ед.
-                </span>
-              </div>
-            )}
-            {stats.fatigueResistance > 0 && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Стойкость усталости</span>
-                <span className="font-mono-num font-bold text-[#9cf5c8]">
-                  −{Math.round(stats.fatigueResistance * 100)}%
-                </span>
-              </div>
-            )}
-            {stats.nightVision > 0 && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Ночное зрение</span>
-                <span className="font-mono-num font-bold text-[#9be8ff]">
-                  +{Math.round(stats.nightVision * 100)}%
-                </span>
-              </div>
-            )}
-            {(stats.finCount > 0 || stats.armCount > 0 || stats.legCount > 0) && (
-              <div className="flex justify-between text-[#a8cfd2]">
-                <span>Плавники / Руки / Ноги</span>
-                <span className="font-mono-num font-bold text-[#ffe38a]">
-                  {stats.finCount} / {stats.armCount} / {stats.legCount}
-                </span>
-              </div>
-            )}
-            <div className="flex justify-between text-[#a8cfd2]">
-              <span>Открыто органов</span>
-              <span className="font-mono-num font-semibold text-[#e6f7f5]">
-                {unlockedOrgans.length} / {ORGAN_LIST.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-auto pt-5 text-xs text-[#7fa7ab]">
-            Установлено органов: <span className="font-mono-num text-[#d8f3f2]">{morphology.organs.length}</span> ·
-            Возврат ДНК при удалении: 100%
-          </div>
+        {/* Right Panel (Desktop only — mobile accesses this cleanly via the 'Парам.' tab) */}
+        <aside className="hidden lg:flex lg:order-3 flex-col border-l border-[#74d4d6]/15 bg-[#071c27] p-4 overflow-y-auto bio-scroll">
+          {renderStatsPanelContent()}
         </aside>
       </div>
     </div>

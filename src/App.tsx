@@ -1050,6 +1050,43 @@ export default function App() {
     }
   }, []);
 
+  // Enter fullscreen automatically on the very first click/tap anywhere on the screen
+  useEffect(() => {
+    let triggered = false;
+    const onFirstInteraction = (e: Event) => {
+      if (triggered) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('[data-testid="hud-fullscreen-btn"], [aria-label="Полный экран"], [aria-label="На весь экран"], [aria-label="Выйти из полного экрана"]')) {
+        triggered = true;
+        cleanup();
+        return;
+      }
+      triggered = true;
+      cleanup();
+      if (document.fullscreenElement) return;
+      const root = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      try {
+        const req = root.requestFullscreen
+          ? root.requestFullscreen()
+          : root.webkitRequestFullscreen?.();
+        if (req && typeof (req as Promise<void>).catch === 'function') {
+          (req as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Silently ignore if restricted by iframe/browser policy
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', onFirstInteraction, true);
+      window.removeEventListener('click', onFirstInteraction, true);
+    };
+    window.addEventListener('pointerdown', onFirstInteraction, true);
+    window.addEventListener('click', onFirstInteraction, true);
+    return cleanup;
+  }, []);
+
   const handleChangeCoopProfile = useCallback((name: string, color: string) => {
     const next: CoopProfile = { name, color };
     setCoopProfile(next);

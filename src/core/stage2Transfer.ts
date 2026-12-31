@@ -1,5 +1,16 @@
-import { computeCellStats } from './organCatalog';
-import type { CellMorphology, CellStageProgress, DietType } from './types';
+import { resolveCellAppearance } from './appearance';
+import { computeCellStats, ORGAN_CATALOG } from './organCatalog';
+import type {
+  CellAppearance,
+  CellMorphology,
+  CellStageProgress,
+  DietType,
+  MorphStage,
+  OrganCategory,
+  OrganType,
+  SnoutStyle,
+  TailFinStyle,
+} from './types';
 
 export const DEFAULT_STAGE2_URL = 'https://spore-man.vercel.app';
 
@@ -27,11 +38,41 @@ export interface Stage2Traits {
   size: number;
 }
 
+export interface Stage2PartItem {
+  type: OrganType;
+  category: OrganCategory;
+  localX: number;
+  localY: number;
+  angle: number;
+  scale: number;
+}
+
+export interface Stage2PartsSnapshot {
+  morphStage: MorphStage;
+  lengthScale: number;
+  widthScale: number;
+  snoutStyle: SnoutStyle;
+  snoutScale: number;
+  tailFinStyle: TailFinStyle;
+  showScales: boolean;
+  counts: {
+    fins: number;
+    arms: number;
+    legs: number;
+    mouths: number;
+    eyes: number;
+    tails: number;
+  };
+  organs: Stage2PartItem[];
+}
+
 export interface Stage2TransferPayload {
   speciesName: string;
   diet: DietType;
   primaryColor: string;
   secondaryColor: string;
+  appearance: CellAppearance;
+  parts: Stage2PartsSnapshot;
   dnaPoints: number;
   traits: Stage2Traits;
   room?: string;
@@ -54,7 +95,7 @@ export interface BuildStage2PayloadInput {
 
 /**
  * Collects the current cell/fish state into a compact, deterministic JSON payload
- * ready for handoff to the external Stage 2 site.
+ * ready for handoff to the external Stage 2 site (including full appearance & aquatic parts).
  */
 export function buildStage2TransferPayload(
   input: BuildStage2PayloadInput
@@ -65,6 +106,7 @@ export function buildStage2TransferPayload(
     upgrades: progress.upgrades,
   });
 
+  const appearance = resolveCellAppearance(morphology);
   const dnaPoints = Math.max(0, Math.round(typeof liveDna === 'number' ? liveDna : progress.dna));
   const bestAttack = Math.max(
     computed.biteDamage,
@@ -76,11 +118,60 @@ export function buildStage2TransferPayload(
 
   const speciesName = morphology.speciesName.trim() || 'Акваспора';
 
+  const organs: Stage2PartItem[] = morphology.organs.map((o) => ({
+    type: o.type,
+    category: ORGAN_CATALOG[o.type]?.category ?? 'vital',
+    localX: Number(o.localX.toFixed(2)),
+    localY: Number(o.localY.toFixed(2)),
+    angle: Number(o.angle.toFixed(2)),
+    scale: Number(o.scale.toFixed(2)),
+  }));
+
+  const mouthsCount = organs.filter((o) => o.category === 'mouth').length;
+  const eyesCount = organs.filter(
+    (o) =>
+      o.type === 'eyespot' ||
+      o.type === 'stalk_eye' ||
+      o.type === 'compound_eye' ||
+      o.type === 'predator_eye' ||
+      o.type === 'abyssal_eye'
+  ).length;
+  const isFishOrHigher = progress.sizeTier >= 6;
+  const tailFinStyle: TailFinStyle =
+    morphology.morphStyle?.tailFinStyle ?? (isFishOrHigher ? 'fish' : 'none');
+  const snoutStyle: SnoutStyle =
+    morphology.morphStyle?.snoutStyle ?? (progress.sizeTier >= 8 ? 'amphibian' : 'none');
+  const snoutScale = Number(
+    Math.max(0.7, Math.min(1.45, morphology.morphStyle?.snoutScale ?? 1.0)).toFixed(2)
+  );
+  const tailsCount =
+    (tailFinStyle !== 'none' ? 1 : 0) +
+    organs.filter((o) => o.type === 'flagellum').length;
+
   const payload: Stage2TransferPayload = {
     speciesName,
     diet: computed.diet,
-    primaryColor: morphology.primaryColor,
-    secondaryColor: morphology.secondaryColor,
+    primaryColor: appearance.primaryColor,
+    secondaryColor: appearance.secondaryColor,
+    appearance,
+    parts: {
+      morphStage: computed.morphStage,
+      lengthScale: Number(morphology.lengthScale.toFixed(2)),
+      widthScale: Number(morphology.widthScale.toFixed(2)),
+      snoutStyle,
+      snoutScale,
+      tailFinStyle,
+      showScales: morphology.morphStyle?.showScales !== false,
+      counts: {
+        fins: computed.finCount,
+        arms: computed.armCount,
+        legs: computed.legCount,
+        mouths: mouthsCount,
+        eyes: eyesCount,
+        tails: tailsCount,
+      },
+      organs,
+    },
     dnaPoints,
     traits: {
       speed: Math.round(computed.maxSpeed),

@@ -20,6 +20,7 @@ import {
   parsePortableSaveCapsule,
   persistSaveState,
 } from './core/evolutionState';
+import { resolveCellAppearance } from './core/appearance';
 import { ORGAN_LIST } from './core/organCatalog';
 import {
   buildStage2TransferPayload,
@@ -396,6 +397,7 @@ export default function App() {
       if (!sim) return null;
       const local = sim.getLocalCoopSnapshot();
       const profile = coopProfileRef.current;
+      const appearance = resolveCellAppearance(local.morphology);
       const payload: Omit<MqttPlayerState, 'playerId' | 'updatedAt'> = {
         x: local.x,
         y: local.y,
@@ -406,7 +408,7 @@ export default function App() {
         dna: local.dna,
         hp: local.hp,
         maxHp: local.maxHp,
-        color: profile.color,
+        color: appearance.primaryColor || profile.color,
         diet: local.diet,
         name: profile.name.trim() || local.speciesName || 'Игрок',
         alive: local.alive && screenRef.current !== 'gameover',
@@ -415,6 +417,7 @@ export default function App() {
         biteAnim: local.biteAnim,
         isDashing: local.isDashing,
         stage2Ready: stage2ReadyRef.current,
+        appearance,
       };
       if (includeParts || includeMorphology) {
         payload.parts = local.morphology.organs.map((o) => ({
@@ -1186,12 +1189,14 @@ export default function App() {
 
       const room = mqttRoomRef.current;
       if (room && room.getSnapshot().status === 'connected') {
+        const appearance = resolveCellAppearance(morphology);
         room.publishEvent({
           type: 'evolve',
           playerId: room.selfPlayerId,
           name: coopProfileRef.current.name || morphology.speciesName,
-          color: coopProfileRef.current.color,
+          color: appearance.primaryColor || coopProfileRef.current.color,
           sizeTier: saveRef.current.cellProgress.sizeTier,
+          appearance,
           parts: morphology.organs.map((o) => ({
             type: o.type,
             localX: Number(o.localX.toFixed(2)),

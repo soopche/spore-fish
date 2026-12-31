@@ -1,5 +1,6 @@
 import mqtt, { type IClientOptions, type MqttClient } from 'mqtt';
-import type { AttachedOrgan, CellMorphology, DietType, OrganType } from '../core/types';
+import { applyAppearanceToMorphology, resolveCellAppearance } from '../core/appearance';
+import type { AttachedOrgan, CellAppearance, CellMorphology, DietType, OrganType } from '../core/types';
 
 export const MQTT_TOPIC_PREFIX = 'artur-spore-cell-coop-v1';
 export const DEFAULT_PRIMARY_BROKER = 'wss://broker.emqx.io:8084/mqtt';
@@ -49,6 +50,7 @@ export interface MqttPlayerState {
   biteAnim: number;
   isDashing: boolean;
   stage2Ready?: boolean;
+  appearance?: CellAppearance;
   parts?: CompactPartState[];
   morphology?: CellMorphology;
   updatedAt: number;
@@ -127,6 +129,7 @@ export type MqttRoomEvent =
       name: string;
       color: string;
       sizeTier: number;
+      appearance?: CellAppearance;
       parts: CompactPartState[];
       morphology: CellMorphology;
     }
@@ -290,6 +293,36 @@ export function getRoomTopics(roomCode: string) {
   };
 }
 
+export const ECO_PRESENCE_TOPIC_PREFIX = 'artur-spore-eco-v1';
+
+export interface EcoPresencePayload {
+  peerId: string;
+  playerName: string;
+  site: 'cell';
+  location: string;
+  ts: number;
+}
+
+/** Builds the shared cross-site ecosystem presence topic for a 10–99 room code */
+export function getEcoPresenceTopic(roomCode: string): string {
+  return `${ECO_PRESENCE_TOPIC_PREFIX}/room/${roomCode}/presence`;
+}
+
+/** Builds the compact cross-site presence beacon payload for Stage 1 (Cell / Fish) */
+export function buildEcoPresencePayload(
+  peerId: string,
+  playerName: string,
+  ts = Date.now()
+): EcoPresencePayload {
+  return {
+    peerId,
+    playerName,
+    site: 'cell',
+    location: 'Этап 1 · Клетка / Рыба',
+    ts,
+  };
+}
+
 /** Converts full AttachedOrgan[] into compact network part list */
 export function compactOrgansToParts(organs: AttachedOrgan[]): CompactPartState[] {
   return organs.map((o) => ({
@@ -304,21 +337,25 @@ export function compactOrgansToParts(organs: AttachedOrgan[]): CompactPartState[
 /** Rebuilds a renderable CellMorphology from compact MQTT peer state if full morphology hasn't arrived yet */
 export function buildMorphologyFromPeerState(peer: MqttPlayerState): CellMorphology {
   if (peer.morphology) {
-    return {
+    const base: CellMorphology = {
       ...peer.morphology,
       speciesName: peer.name || peer.morphology.speciesName,
-      primaryColor: peer.color || peer.morphology.primaryColor,
     };
+    const resolved = peer.appearance
+      ? applyAppearanceToMorphology(base, peer.appearance)
+      : applyAppearanceToMorphology(base, {});
+    return resolved;
   }
-  return {
+
+  const baseMorph: CellMorphology = {
     speciesName: peer.name || 'Союзник',
     spineNodes: 4,
     lengthScale: 1.08,
     widthScale: 0.96,
-    primaryColor: peer.color || '#38d8c4',
-    secondaryColor: '#0e3c4c',
-    accentColor: '#ffe38a',
-    pattern: 'biolum',
+    primaryColor: peer.appearance?.primaryColor || peer.color || '#38d8c4',
+    secondaryColor: peer.appearance?.secondaryColor || '#0e3c4c',
+    accentColor: peer.appearance?.patternColor || '#ffe38a',
+    pattern: peer.appearance?.pattern || 'biolum',
     organs: (peer.parts ?? []).map((p, idx) => ({
       id: `remote_${peer.playerId}_${idx}`,
       type: p.type,
@@ -328,6 +365,8 @@ export function buildMorphologyFromPeerState(peer: MqttPlayerState): CellMorphol
       scale: p.scale,
     })),
   };
+
+  return peer.appearance ? applyAppearanceToMorphology(baseMorph, peer.appearance) : baseMorph;
 }
 
 /** Shortest-path angle interpolation for smooth cell/enemy rotation */
@@ -530,14 +569,21 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       const prev = peers.get(incoming.playerId);
       const merged: MqttPlayerState = {
         ...incoming,
+        appearance: incoming.appearance ?? prev?.appearance,
         parts: incoming.parts ?? prev?.parts ?? [],
         morphology: incoming.morphology ?? prev?.morphology,
         stage2Ready: incoming.stage2Ready ?? prev?.stage2Ready,
         updatedAt: Date.now(),
       };
       const isNewPeer = !prev;
+      const appearanceChanged =
+        prev?.appearance?.primaryColor !== merged.appearance?.primaryColor ||
+        prev?.appearance?.secondaryColor !== merged.appearance?.secondaryColor ||
+        prev?.appearance?.patternColor !== merged.appearance?.patternColor ||
+        prev?.appearance?.pattern !== merged.appearance?.pattern;
       const metaChanged =
         isNewPeer ||
+        appearanceChanged ||
         prev.name !== merged.name ||
         prev.color !== merged.color ||
         prev.inEditor !== merged.inEditor ||
@@ -616,14 +662,16 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       if (ev.type === 'evolve') {
         if (ev.playerId !== selfPlayerId) {
           const prev = peers.get(ev.playerId);
+          const nextAppearance = ev.appearance ?? resolveCellAppearance(ev.morphology);
           if (prev) {
             peers.set(ev.playerId, {
               ...prev,
               name: ev.name || prev.name,
-              color: ev.color || prev.color,
+              color: nextAppearance.primaryColor || ev.color || prev.color,
               sizeTier: ev.sizeTier ?? prev.sizeTier,
+              appearance: nextAppearance,
               parts: ev.parts ?? prev.parts,
-              morphology: ev.morphology,
+              morphology: applyAppearanceToMorphology(ev.morphology, nextAppearance),
               inEditor: false,
               updatedAt: Date.now(),
             });
@@ -766,6 +814,11 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
     throw new Error('Подключение отменено');
   }
 
+  const ecoPresenceTopic = getEcoPresenceTopic(roomCode);
+  const publishEcoPresence = () => {
+    publishJson(ecoPresenceTopic, buildEcoPresencePayload(selfPlayerId, options.playerName), 0);
+  };
+
   // Subscribe to all room topics
   const activeClient = client!;
   activeClient.on('message', handleMessage);
@@ -785,6 +838,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       playerId: selfPlayerId,
       name: options.playerName,
     } satisfies MqttRoomEvent);
+    publishEcoPresence();
     emitStatus();
   });
   activeClient.on('offline', () => {
@@ -811,7 +865,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
     name: options.playerName,
   } satisfies MqttRoomEvent);
 
-  // Periodic ping/pong latency measurement (every 3s)
+  // Periodic ping/pong latency measurement & cross-site ecosystem presence beacon (every 3s)
   const sendPingNow = () => {
     if (closed || !client || !client.connected) return;
     const id = `${selfPlayerId.slice(-4)}_${Date.now().toString(36)}`;
@@ -827,6 +881,7 @@ export async function connectMqttRoom(options: ConnectMqttRoomOptions): Promise<
       fromId: selfPlayerId,
       sentAt,
     } satisfies MqttRoomEvent);
+    publishEcoPresence();
   };
   sendPingNow();
   pingIntervalId = setInterval(sendPingNow, 3000);

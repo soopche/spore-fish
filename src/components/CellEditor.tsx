@@ -1,17 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Dices,
+  Download,
   FlipHorizontal2,
   Lock,
+  Palette,
+  RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   Undo2,
-  Download,
   Upload,
 } from 'lucide-react';
 import {
+  APPEARANCE_PATTERNS,
+  APPEARANCE_PRESETS,
+  QUICK_COLOR_SWATCHES,
+  applyAppearanceToMorphology,
+  generateRandomHarmoniousAppearance,
+  resolveCellAppearance,
+} from '../core/appearance';
+import {
   addOrganWithSymmetry,
-  COLOR_PALETTES,
   computeCellStats,
   getScaledOrganDnaCost,
   isOrganAllowedAtStratum,
@@ -23,7 +34,8 @@ import {
   swapOrganTypeWithDnaDelta,
 } from '../core/organCatalog';
 import type {
-  BodyPattern,
+  AppearancePattern,
+  CellAppearance,
   CellGeneUpgrades,
   CellMorphology,
   MorphCustomStyle,
@@ -70,14 +82,6 @@ const MORPH_PREVIEW_MODES: Array<{ id: MorphStage; label: string; minTier: numbe
   { id: 'fish', label: 'Рыба (6)', minTier: 6 },
   { id: 'fish_arms', label: '+Лапы (7)', minTier: 7 },
   { id: 'amphibian_snout', label: 'Амфибия (8)', minTier: 8 },
-];
-
-const PATTERNS: Array<{ id: BodyPattern; label: string }> = [
-  { id: 'solid', label: 'Гладкая' },
-  { id: 'spots', label: 'Пятна' },
-  { id: 'stripes', label: 'Полосы' },
-  { id: 'biolum', label: 'Биосвет' },
-  { id: 'marble', label: 'Мрамор' },
 ];
 
 const SNOUT_STYLES: Array<{ id: SnoutStyle; label: string }> = [
@@ -143,20 +147,25 @@ export const CellEditor: React.FC<CellEditorProps> = ({
   onCancel,
 }) => {
   const [morphology, setMorphology] = useState<CellMorphology>(() => {
-    const cloned: CellMorphology = {
-      ...initialMorphology,
-      organs: initialMorphology.organs.map((o) => ({ ...o })),
-      morphStyle: initialMorphology.morphStyle ? { ...initialMorphology.morphStyle } : undefined,
-    };
-    return sizeTier >= 6 ? materializeStageEvolutionLimbs(cloned, sizeTier) : cloned;
+    const resolved = applyAppearanceToMorphology(
+      {
+        ...initialMorphology,
+        organs: initialMorphology.organs.map((o) => ({ ...o })),
+        morphStyle: initialMorphology.morphStyle ? { ...initialMorphology.morphStyle } : undefined,
+      },
+      {}
+    );
+    return sizeTier >= 6 ? materializeStageEvolutionLimbs(resolved, sizeTier) : resolved;
   });
   const [dna, setDna] = useState<number>(initialDna);
   const [upgrades, setUpgrades] = useState<CellGeneUpgrades>(() => ({ ...initialUpgrades }));
   const [activeCategory, setActiveCategory] = useState<OrganCategory>('locomotion');
   const [placingType, setPlacingType] = useState<OrganType | null>(null);
-  const [selectedOrganId, setSelectedOrganId] = useState<string | null>(null);
+  const [selectedOrganId, setSelectedOrganId] = useState<string | null>(
+    () => initialMorphology.organs[0]?.id ?? null
+  );
   const [symmetry, setSymmetry] = useState<boolean>(true);
-  const [editorTab, setEditorTab] = useState<'organs' | 'genes' | 'body' | 'stats'>('organs');
+  const [editorTab, setEditorTab] = useState<'organs' | 'detail' | 'appearance' | 'genes' | 'stats'>('organs');
   const [previewMorphStage, setPreviewMorphStage] = useState<MorphStage>(() =>
     getMorphStageForTier(sizeTier)
   );
@@ -656,12 +665,56 @@ export const CellEditor: React.FC<CellEditorProps> = ({
     }));
   };
 
+  const handleSetSelectedAngleDeg = (deg: number) => {
+    if (!selectedOrgan) return;
+    const rad = Number(((deg * Math.PI) / 180).toFixed(3));
+    setMorphology((prev) => ({
+      ...prev,
+      organs: prev.organs.map((o) => {
+        if (o.id === selectedOrgan.id) {
+          return { ...o, angle: rad };
+        }
+        if (symmetry && selectedOrgan.mirrorId && o.id === selectedOrgan.mirrorId) {
+          return { ...o, angle: Number((-rad).toFixed(3)) };
+        }
+        return o;
+      }),
+    }));
+  };
+
+  const handleMoveSelected = (nextX: number, nextY: number) => {
+    if (!selectedOrgan) return;
+    const clampedX = Math.max(-1.08, Math.min(1.08, nextX));
+    const clampedY = Math.max(-1.02, Math.min(1.02, nextY));
+    setMorphology((prev) => ({
+      ...prev,
+      organs: prev.organs.map((o) => {
+        if (o.id === selectedOrgan.id) {
+          return {
+            ...o,
+            localX: Number(clampedX.toFixed(3)),
+            localY: Number(clampedY.toFixed(3)),
+          };
+        }
+        if (symmetry && selectedOrgan.mirrorId && o.id === selectedOrgan.mirrorId) {
+          return {
+            ...o,
+            localX: Number(clampedX.toFixed(3)),
+            localY: Number((-clampedY).toFixed(3)),
+          };
+        }
+        return o;
+      }),
+    }));
+  };
+
   const handleScaleSelected = (newScale: number) => {
     if (!selectedOrgan) return;
+    const clampedScale = Math.max(0.7, Math.min(1.6, Number(newScale.toFixed(2))));
     const res = resizeOrganWithDnaDelta(
       morphology.organs,
       selectedOrgan.id,
-      newScale,
+      clampedScale,
       symmetry,
       dna
     );
@@ -680,6 +733,19 @@ export const CellEditor: React.FC<CellEditorProps> = ({
       );
     }
   };
+
+  const updateAppearance = (patch: Partial<CellAppearance>, notice?: string) => {
+    setMorphology((prev) => applyAppearanceToMorphology(prev, patch));
+    if (notice) setFeedback(notice);
+  };
+
+  const handleRandomAppearance = () => {
+    const generated = generateRandomHarmoniousAppearance();
+    updateAppearance(generated, 'Случайный гармоничный окрас применён!');
+    soundEngine.playEatNutrient(false);
+  };
+
+  const currentAppearance = useMemo(() => resolveCellAppearance(morphology), [morphology]);
 
   const handleExportBlueprint = () => {
     const blob = new Blob([JSON.stringify(morphology, null, 2)], { type: 'application/json' });
@@ -700,7 +766,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
       try {
         const parsed = JSON.parse(String(reader.result)) as CellMorphology;
         if (parsed && Array.isArray(parsed.organs) && parsed.speciesName) {
-          setMorphology(parsed);
+          setMorphology(applyAppearanceToMorphology(parsed, {}));
           setFeedback(`Загружен вид: ${parsed.speciesName}`);
         }
       } catch {
@@ -1007,52 +1073,67 @@ export const CellEditor: React.FC<CellEditorProps> = ({
 
       {/* Main Workspace: Mobile/Android = compact live preview TOP + spacious tabs BOTTOM; Desktop = 3-column grid */}
       <div className="flex flex-col flex-1 min-h-0 lg:grid lg:grid-cols-[310px_1fr_290px]">
-        {/* Left/Bottom Panel: Organelles, Cell Genes, Body Styling (+ mobile-only Stats tab) */}
+        {/* Left/Bottom Panel: Game-2-inspired Organelles, Detail Scaling, Appearance Palette, Genes (+ mobile Stats) */}
         <aside className="order-2 lg:order-1 flex flex-col flex-1 min-h-0 lg:border-r border-[#74d4d6]/15 bg-[#071c27]">
-          <div className="grid grid-cols-4 lg:grid-cols-3 border-b border-[#74d4d6]/15 p-1.5 lg:p-2 gap-1 shrink-0">
+          <div className="grid grid-cols-5 lg:grid-cols-4 border-b border-[#74d4d6]/15 p-1.5 lg:p-2 gap-1 shrink-0">
             <button
               type="button"
+              data-testid="editor-tab-organs"
               onClick={() => setEditorTab('organs')}
-              className={`rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`rounded-md py-2 text-[11px] lg:text-xs font-semibold transition-colors whitespace-nowrap ${
                 editorTab === 'organs'
-                  ? 'bg-[#134454] text-[#d9fff8]'
-                  : 'text-[#8ab5b8] hover:text-[#d9fff8]'
+                  ? 'bg-[#f59e0b] text-[#0b1720] shadow-sm'
+                  : 'bg-[#0b2735] text-[#9ac2c5] hover:text-[#e6f7f5]'
               }`}
             >
               Органы
             </button>
             <button
               type="button"
+              data-testid="editor-tab-detail"
+              onClick={() => setEditorTab('detail')}
+              className={`flex items-center justify-center gap-1 rounded-md py-2 text-[11px] lg:text-xs font-semibold transition-colors whitespace-nowrap ${
+                editorTab === 'detail'
+                  ? 'bg-[#f59e0b] text-[#0b1720] shadow-sm'
+                  : 'bg-[#0b2735] text-[#9ac2c5] hover:text-[#e6f7f5]'
+              }`}
+            >
+              <SlidersHorizontal className="hidden sm:inline h-3.5 w-3.5 shrink-0" />
+              <span>Деталь</span>
+            </button>
+            <button
+              type="button"
+              data-testid="editor-tab-appearance"
+              onClick={() => setEditorTab('appearance')}
+              className={`flex items-center justify-center gap-1 rounded-md py-2 text-[11px] lg:text-xs font-semibold transition-colors whitespace-nowrap ${
+                editorTab === 'appearance'
+                  ? 'bg-[#2bb6a8] text-[#04171e] shadow-sm'
+                  : 'bg-[#0b2735] text-[#9ac2c5] hover:text-[#e6f7f5]'
+              }`}
+            >
+              <Palette className="hidden sm:inline h-3.5 w-3.5 shrink-0" />
+              <span>Окрас</span>
+            </button>
+            <button
+              type="button"
               data-testid="editor-tab-genes"
               onClick={() => setEditorTab('genes')}
-              className={`rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`rounded-md py-2 text-[11px] lg:text-xs font-semibold transition-colors whitespace-nowrap ${
                 editorTab === 'genes'
                   ? 'bg-[#134454] text-[#ffe38a]'
-                  : 'text-[#8ab5b8] hover:text-[#ffe38a]'
+                  : 'bg-[#0b2735] text-[#9ac2c5] hover:text-[#ffe38a]'
               }`}
             >
               Гены
             </button>
             <button
               type="button"
-              data-testid="editor-tab-body"
-              onClick={() => setEditorTab('body')}
-              className={`rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                editorTab === 'body'
-                  ? 'bg-[#134454] text-[#d9fff8]'
-                  : 'text-[#8ab5b8] hover:text-[#d9fff8]'
-              }`}
-            >
-              Форма
-            </button>
-            <button
-              type="button"
               data-testid="editor-tab-stats"
               onClick={() => setEditorTab('stats')}
-              className={`lg:hidden rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`lg:hidden rounded-md py-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 editorTab === 'stats'
                   ? 'bg-[#134454] text-[#7bf1d8]'
-                  : 'text-[#8ab5b8] hover:text-[#7bf1d8]'
+                  : 'bg-[#0b2735] text-[#9ac2c5] hover:text-[#7bf1d8]'
               }`}
             >
               Парам.
@@ -1273,97 +1354,246 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                 );
               })()}
             </div>
-          ) : (
-            <div className="flex-1 overflow-y-auto bio-scroll p-4 space-y-5">
-              <div>
-                <div className="flex justify-between text-xs font-medium text-[#b5d9dc] mb-1.5">
-                  <span>Длина тела</span>
-                  <span className="font-mono-num">{Math.round(morphology.lengthScale * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Длина тела"
-                  min={0.85}
-                  max={1.5}
-                  step={0.05}
-                  value={morphology.lengthScale}
-                  onChange={(e) =>
-                    setMorphology((p) => ({ ...p, lengthScale: Number(e.target.value) }))
-                  }
-                  className="w-full accent-[#2bb6a8]"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs font-medium text-[#b5d9dc] mb-1.5">
-                  <span>Ширина мембраны</span>
-                  <span className="font-mono-num">{Math.round(morphology.widthScale * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Ширина мембраны"
-                  min={0.78}
-                  max={1.32}
-                  step={0.04}
-                  value={morphology.widthScale}
-                  onChange={(e) =>
-                    setMorphology((p) => ({ ...p, widthScale: Number(e.target.value) }))
-                  }
-                  className="w-full accent-[#2bb6a8]"
-                />
-              </div>
-
-              <div>
-                <div className="text-xs font-medium text-[#b5d9dc] mb-2">Биологическая палитра</div>
-                <div className="grid grid-cols-2 gap-2">
-                  {COLOR_PALETTES.map((pal) => {
-                    const active = morphology.primaryColor === pal.primary;
-                    return (
-                      <button
-                        key={pal.id}
-                        type="button"
-                        onClick={() =>
-                          setMorphology((p) => ({
-                            ...p,
-                            primaryColor: pal.primary,
-                            secondaryColor: pal.secondary,
-                            accentColor: pal.accent,
-                          }))
-                        }
-                        className={`flex items-center gap-2 rounded-md border p-2 text-left text-xs transition-colors ${
-                          active
-                            ? 'border-[#ffe38a] bg-[#143d4d] text-white'
-                            : 'border-[#74d4d6]/15 bg-[#0a2431] text-[#a9ced1] hover:bg-[#103344]'
-                        }`}
-                      >
-                        <span
-                          className="h-4 w-4 rounded-full shrink-0 border border-white/30"
-                          style={{ backgroundColor: pal.primary }}
-                        />
-                        <span className="truncate">{pal.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="text-xs font-medium text-[#b5d9dc] mb-2">Узор цитоплазмы</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {PATTERNS.map((pat) => (
+          ) : editorTab === 'detail' ? (
+            <div className="flex-1 overflow-y-auto bio-scroll p-3 space-y-3.5" data-testid="editor-detail-panel">
+              {/* Game-2-style Selected Part Scaler & Fine-Tuner */}
+              <div className="rounded-lg border border-[#f59e0b]/35 bg-[#092330] p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#ffe38a]">
+                    {selectedOrgan
+                      ? `Деталь: ${ORGAN_CATALOG[selectedOrgan.type].name}`
+                      : 'Деталь: выберите орган'}
+                  </span>
+                  {selectedOrgan && (
                     <button
-                      key={pat.id}
                       type="button"
-                      onClick={() => setMorphology((p) => ({ ...p, pattern: pat.id }))}
-                      className={`rounded border py-1.5 text-xs font-medium transition-colors ${
-                        morphology.pattern === pat.id
-                          ? 'border-[#5de0cf] bg-[#144757] text-[#dffef9]'
-                          : 'border-[#74d4d6]/15 bg-[#0a2431] text-[#9ec2c5]'
-                      }`}
+                      data-testid="detail-reset-organ-btn"
+                      onClick={() => handleScaleSelected(1.0)}
+                      className="flex items-center gap-1 text-[11px] font-semibold text-[#5de0cf] hover:text-[#9ef8ec] cursor-pointer"
                     >
-                      {pat.label}
+                      <RotateCcw className="h-3 w-3" />
+                      Сброс
                     </button>
-                  ))}
+                  )}
+                </div>
+
+                {/* Quick clickable chips of ALL mounted organs so resizing any part works effortlessly on phone & desktop */}
+                {morphology.organs.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {morphology.organs.map((org) => {
+                      const active = selectedOrganId === org.id;
+                      return (
+                        <button
+                          key={org.id}
+                          type="button"
+                          onClick={() => setSelectedOrganId(org.id)}
+                          className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[#f59e0b] bg-[#2a2c1c] text-[#ffe38a]'
+                              : 'border-[#74d4d6]/18 bg-[#0b2735] text-[#a9cfd2] hover:bg-[#103445]'
+                          }`}
+                        >
+                          {ORGAN_CATALOG[org.type].name} · {Math.round(org.scale * 100)}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {selectedOrgan ? (
+                  <div className="space-y-3 pt-1">
+                    <div>
+                      <div className="flex items-center justify-between text-xs text-[#c5e6e8] mb-1">
+                        <span>Размер детали</span>
+                        <span
+                          className="font-mono-num font-bold text-[#ffe38a]"
+                          data-testid="detail-organ-scale-val"
+                        >
+                          {Math.round(selectedOrgan.scale * 100)}% ({getScaledOrganDnaCost(selectedOrgan.type, selectedOrgan.scale)} ДНК)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label="Уменьшить деталь"
+                          data-testid="detail-scale-minus"
+                          onClick={() => handleScaleSelected(selectedOrgan.scale - 0.1)}
+                          className="h-7 w-7 shrink-0 rounded bg-[#103445] text-sm font-bold text-[#e6f7f5] hover:bg-[#1a4c63] cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="range"
+                          aria-label="Размер выбранной детали"
+                          data-testid="detail-organ-scale-slider"
+                          min={0.7}
+                          max={1.6}
+                          step={0.05}
+                          value={selectedOrgan.scale}
+                          onChange={(e) => handleScaleSelected(Number(e.target.value))}
+                          className="flex-1 accent-[#f59e0b]"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Увеличить деталь"
+                          data-testid="detail-scale-plus"
+                          onClick={() => handleScaleSelected(selectedOrgan.scale + 0.1)}
+                          className="h-7 w-7 shrink-0 rounded bg-[#103445] text-sm font-bold text-[#e6f7f5] hover:bg-[#1a4c63] cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#9ec7ca] mb-1">
+                          <span>Сдвиг X</span>
+                          <span className="font-mono-num">{Math.round(selectedOrgan.localX * 100)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Позиция детали по X"
+                          min={-1.05}
+                          max={1.05}
+                          step={0.04}
+                          value={selectedOrgan.localX}
+                          onChange={(e) =>
+                            handleMoveSelected(Number(e.target.value), selectedOrgan.localY)
+                          }
+                          className="w-full accent-[#f59e0b]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[11px] text-[#9ec7ca] mb-1">
+                          <span>Высота Y</span>
+                          <span className="font-mono-num">{Math.round(selectedOrgan.localY * 100)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Позиция детали по Y"
+                          min={-1.0}
+                          max={1.0}
+                          step={0.04}
+                          value={selectedOrgan.localY}
+                          onChange={(e) =>
+                            handleMoveSelected(selectedOrgan.localX, Number(e.target.value))
+                          }
+                          className="w-full accent-[#f59e0b]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[11px] text-[#9ec7ca] mb-1">
+                        <span>Поворот</span>
+                        <span className="font-mono-num">
+                          {Math.round((selectedOrgan.angle * 180) / Math.PI)}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Поворот детали"
+                        min={-180}
+                        max={180}
+                        step={5}
+                        value={Math.max(-180, Math.min(180, Math.round((selectedOrgan.angle * 180) / Math.PI)))}
+                        onChange={(e) => handleSetSelectedAngleDeg(Number(e.target.value))}
+                        className="w-full accent-[#f59e0b]"
+                      />
+                    </div>
+
+                    {selectedSwapOptions.length > 0 && (
+                      <div className="border-t border-[#74d4d6]/15 pt-2">
+                        <div className="text-[11px] text-[#9ec7ca] mb-1.5">Заменить тип:</div>
+                        <div className="flex flex-wrap gap-1">
+                          {selectedSwapOptions.map((opt) => (
+                            <button
+                              key={opt.type}
+                              type="button"
+                              onClick={() => handleSwapSelectedType(opt.type)}
+                              className="rounded border border-[#74d4d6]/25 bg-[#0f3444] px-2 py-1 text-[11px] font-semibold text-[#d2fcf5] hover:bg-[#184b61] cursor-pointer"
+                            >
+                              {opt.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelected}
+                      className="w-full flex items-center justify-center gap-1.5 rounded bg-[#6b2121] py-1.5 text-xs font-semibold text-[#ffd9d4] hover:bg-[#8a2b2b] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Удалить деталь (+100% ДНК)
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#8eb6ba]">
+                    Нажмите на любой орган на клетке или выберите его выше, чтобы менять размер, поворот и позицию.
+                  </p>
+                )}
+              </div>
+
+              {/* Game-2-style Body & Spine Proportions Card */}
+              <div className="rounded-lg border border-[#74d4d6]/20 bg-[#092330] p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#ffe38a]">Форма: Тело и хребет</span>
+                  <button
+                    type="button"
+                    data-testid="reset-body-shape-btn"
+                    onClick={() => {
+                      setMorphology((p) => ({ ...p, lengthScale: 1.0, widthScale: 1.0 }));
+                      setFeedback('Пропорции тела сброшены к 100%');
+                    }}
+                    className="text-[11px] font-semibold text-[#5de0cf] hover:text-[#9ef8ec] cursor-pointer"
+                  >
+                    Сброс
+                  </button>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-medium text-[#b5d9dc] mb-1">
+                    <span>Длина тела</span>
+                    <span className="font-mono-num text-[#ffe38a]">
+                      {Math.round(morphology.lengthScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Длина тела"
+                    min={0.85}
+                    max={1.5}
+                    step={0.05}
+                    value={morphology.lengthScale}
+                    onChange={(e) =>
+                      setMorphology((p) => ({ ...p, lengthScale: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#f59e0b]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-medium text-[#b5d9dc] mb-1">
+                    <span>Масса / Ширина</span>
+                    <span className="font-mono-num text-[#ffe38a]">
+                      {Math.round(morphology.widthScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Ширина мембраны"
+                    min={0.78}
+                    max={1.32}
+                    step={0.04}
+                    value={morphology.widthScale}
+                    onChange={(e) =>
+                      setMorphology((p) => ({ ...p, widthScale: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#f59e0b]"
+                  />
                 </div>
               </div>
 
@@ -1549,12 +1779,122 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto bio-scroll p-3 space-y-4" data-testid="editor-appearance-panel">
+              {/* Presets + Random Harmonious Palette Button */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#d8f3f2]">Пресеты окраса</span>
+                  <button
+                    type="button"
+                    data-testid="random-appearance-btn"
+                    onClick={handleRandomAppearance}
+                    className="flex items-center gap-1 rounded-md border border-[#ffe38a]/40 bg-[#1a3a45] px-2.5 py-1 text-[11px] font-bold text-[#ffe38a] hover:bg-[#234e5c] transition-colors cursor-pointer"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Случайный окрас
+                  </button>
+                </div>
 
+                <div className="grid grid-cols-2 gap-1.5">
+                  {APPEARANCE_PRESETS.map((preset) => {
+                    const active =
+                      currentAppearance.primaryColor === preset.appearance.primaryColor &&
+                      currentAppearance.secondaryColor === preset.appearance.secondaryColor &&
+                      currentAppearance.patternColor === preset.appearance.patternColor &&
+                      currentAppearance.pattern === preset.appearance.pattern;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`appearance-preset-${preset.id}`}
+                        onClick={() =>
+                          updateAppearance(preset.appearance, `Окрас «${preset.name}» применён`)
+                        }
+                        className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#ffe38a] bg-[#143d4d] text-white'
+                            : 'border-[#74d4d6]/18 bg-[#0a2431] text-[#b4d7da] hover:bg-[#103445]'
+                        }`}
+                      >
+                        <span
+                          className="h-5 w-5 rounded-full shrink-0 border border-white/35"
+                          style={{
+                            background: `linear-gradient(135deg, ${preset.appearance.primaryColor} 0% 45%, ${preset.appearance.secondaryColor} 45% 75%, ${preset.appearance.patternColor} 75% 100%)`,
+                          }}
+                        />
+                        <span className="truncate font-medium">{preset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 5 Pattern Buttons with Live Preview Swatches */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-[#d8f3f2]">Тип узора</div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {APPEARANCE_PATTERNS.map((pat) => {
+                    const active = currentAppearance.pattern === pat.id;
+                    return (
+                      <button
+                        key={pat.id}
+                        type="button"
+                        data-testid={`appearance-pattern-${pat.id}`}
+                        title={pat.shortDesc}
+                        onClick={() =>
+                          updateAppearance({ pattern: pat.id }, `Узор: ${pat.label}`)
+                        }
+                        className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-center transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#ffe38a] bg-[#144757] text-[#ffe38a]'
+                            : 'border-[#74d4d6]/18 bg-[#0a2431] text-[#a3c9cc] hover:bg-[#103445]'
+                        }`}
+                      >
+                        <PatternPreviewSwatch
+                          pattern={pat.id}
+                          primary={currentAppearance.primaryColor}
+                          secondary={currentAppearance.secondaryColor}
+                          patternColor={currentAppearance.patternColor}
+                        />
+                        <span className="text-[10px] font-semibold leading-tight truncate w-full">
+                          {pat.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3 Free Color Pickers + Quick Swatches */}
+              <div className="space-y-3 rounded-lg border border-[#74d4d6]/20 bg-[#092330] p-3">
+                <ColorPickerRow
+                  label="Основной цвет (тело)"
+                  value={currentAppearance.primaryColor}
+                  testId="appearance-color-primary"
+                  onChange={(hex) => updateAppearance({ primaryColor: hex })}
+                />
+                <ColorPickerRow
+                  label="Вторичный (живот, лапы, хвост)"
+                  value={currentAppearance.secondaryColor}
+                  testId="appearance-color-secondary"
+                  onChange={(hex) => updateAppearance({ secondaryColor: hex })}
+                />
+                <ColorPickerRow
+                  label="Цвет узора (пятна, полосы, свет)"
+                  value={currentAppearance.patternColor}
+                  testId="appearance-color-pattern"
+                  onChange={(hex) => updateAppearance({ patternColor: hex })}
+                />
+              </div>
+
+              {/* Blueprint JSON Export / Import */}
               <div className="pt-2 border-t border-[#74d4d6]/15 flex gap-2">
                 <button
                   type="button"
                   onClick={handleExportBlueprint}
-                  className="flex-1 flex items-center justify-center gap-1.5 rounded border border-[#74d4d6]/25 bg-[#0a2634] py-2 text-xs font-semibold text-[#c4e6e8] hover:bg-[#11394c]"
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded border border-[#74d4d6]/25 bg-[#0a2634] py-2 text-xs font-semibold text-[#c4e6e8] hover:bg-[#11394c] cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
                   Экспорт JSON
@@ -1562,7 +1902,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 flex items-center justify-center gap-1.5 rounded border border-[#74d4d6]/25 bg-[#0a2634] py-2 text-xs font-semibold text-[#c4e6e8] hover:bg-[#11394c]"
+                  className="flex-1 flex items-center justify-center gap-1.5 rounded border border-[#74d4d6]/25 bg-[#0a2634] py-2 text-xs font-semibold text-[#c4e6e8] hover:bg-[#11394c] cursor-pointer"
                 >
                   <Upload className="h-3.5 w-3.5" />
                   Импорт JSON
@@ -1627,7 +1967,7 @@ export const CellEditor: React.FC<CellEditorProps> = ({
                     <button
                       type="button"
                       data-testid="open-morph-customizer-btn"
-                      onClick={() => setEditorTab('body')}
+                      onClick={() => setEditorTab('detail')}
                       className="rounded border border-[#ffe38a]/40 bg-[#183842] px-1.5 sm:px-2 py-0.5 text-[10px] font-semibold text-[#ffe38a] hover:bg-[#234d5b] whitespace-nowrap cursor-pointer"
                     >
                       Морда/хвост
@@ -1725,6 +2065,78 @@ export const CellEditor: React.FC<CellEditorProps> = ({
         </aside>
       </div>
     </div>
+  );
+};
+
+const ColorPickerRow: React.FC<{
+  label: string;
+  value: string;
+  testId: string;
+  onChange: (hex: string) => void;
+}> = ({ label, value, testId, onChange }) => (
+  <div className="space-y-1.5">
+    <div className="flex items-center justify-between gap-2">
+      <label htmlFor={testId} className="text-[11px] font-semibold text-[#c5e5e7]">
+        {label}
+      </label>
+      <div className="flex items-center gap-1.5">
+        <span className="font-mono-num text-[10px] uppercase text-[#8db5b8]">{value}</span>
+        <input
+          id={testId}
+          data-testid={testId}
+          type="color"
+          aria-label={label}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-6 w-9 cursor-pointer rounded border border-[#74d4d6]/35 bg-transparent p-0"
+        />
+      </div>
+    </div>
+    <div className="grid grid-cols-12 gap-1">
+      {QUICK_COLOR_SWATCHES.map((swatch) => {
+        const active = value.toLowerCase() === swatch.toLowerCase();
+        return (
+          <button
+            key={swatch}
+            type="button"
+            aria-label={`${label}: ${swatch}`}
+            onClick={() => onChange(swatch)}
+            className={`h-4 rounded-sm border transition-transform cursor-pointer ${
+              active ? 'border-white scale-110 ring-1 ring-[#ffe38a]' : 'border-white/20 hover:scale-105'
+            }`}
+            style={{ backgroundColor: swatch }}
+          />
+        );
+      })}
+    </div>
+  </div>
+);
+
+const PatternPreviewSwatch: React.FC<{
+  pattern: AppearancePattern;
+  primary: string;
+  secondary: string;
+  patternColor: string;
+}> = ({ pattern, primary, secondary, patternColor }) => {
+  let background = primary;
+  if (pattern === 'spots') {
+    background = `radial-gradient(circle at 28% 34%, ${patternColor} 0 18%, transparent 19%), radial-gradient(circle at 70% 66%, ${patternColor} 0 16%, transparent 17%), radial-gradient(circle at 64% 28%, ${patternColor} 0 12%, transparent 13%), linear-gradient(180deg, ${primary} 0 65%, ${secondary} 100%)`;
+  } else if (pattern === 'stripes') {
+    background = `repeating-linear-gradient(115deg, ${primary} 0 6px, ${patternColor} 6px 10px)`;
+  } else if (pattern === 'gradient') {
+    background = `linear-gradient(125deg, ${secondary} 0%, ${primary} 52%, ${patternColor} 100%)`;
+  } else if (pattern === 'biolum') {
+    background = `radial-gradient(circle at 26% 36%, #ffffff 0 6%, ${patternColor} 7% 19%, transparent 25%), radial-gradient(circle at 72% 38%, #ffffff 0 5%, ${patternColor} 6% 17%, transparent 23%), radial-gradient(circle at 50% 72%, #ffffff 0 6%, ${patternColor} 7% 20%, transparent 26%), linear-gradient(180deg, ${primary} 0%, ${secondary} 100%)`;
+  } else {
+    background = `linear-gradient(180deg, ${primary} 0 68%, ${secondary} 100%)`;
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      className="h-6 w-full rounded border border-white/25 block"
+      style={{ background }}
+    />
   );
 };
 

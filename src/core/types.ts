@@ -45,7 +45,19 @@ export type OrganType =
   | 'webbed_leg'
   | 'amphib_leg';
 
-export type BodyPattern = 'solid' | 'spots' | 'stripes' | 'biolum' | 'marble';
+export type AppearancePattern = 'solid' | 'spots' | 'stripes' | 'gradient' | 'biolum';
+export type BodyPattern = AppearancePattern | 'marble';
+
+export interface CellAppearance {
+  /** Main body color */
+  primaryColor: string;
+  /** Belly / fins / limbs / tail color */
+  secondaryColor: string;
+  /** Spots / stripes / bioluminescent glow color */
+  patternColor: string;
+  /** Visual body pattern */
+  pattern: BodyPattern;
+}
 
 export interface OrganDefinition {
   type: OrganType;
@@ -134,9 +146,11 @@ export interface CellMorphology {
   primaryColor: string;
   /** Secondary nucleus/detail hex */
   secondaryColor: string;
-  /** Accent organ/glow hex */
+  /** Accent organ/pattern/glow hex (kept synced with appearance.patternColor) */
   accentColor: string;
   pattern: BodyPattern;
+  /** Structured 3-color + pattern appearance synced across editor, renderer, MQTT, and Stage 2 */
+  appearance?: CellAppearance;
   organs: AttachedOrgan[];
   /** Stage 6–8 customizable snout, tail fin, scales, and evolutionary limbs settings */
   morphStyle?: MorphCustomStyle;

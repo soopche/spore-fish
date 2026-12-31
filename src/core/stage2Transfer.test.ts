@@ -158,3 +158,67 @@ test('buildStage2Url formats solo URL and co-op URL with room, host (1/0), name,
 
   assert.equal(STAGE2_URL, 'https://spore-man.vercel.app');
 });
+
+test('buildStage2TransferPayload exports full appearance and aquatic parts (limbs, tail, snout, scales) alongside root colors', () => {
+  const save = createInitialSaveState(777);
+  save.cellProgress.sizeTier = 8;
+  save.morphology.lengthScale = 1.35;
+  save.morphology.widthScale = 1.12;
+  save.morphology.primaryColor = '#1a3673';
+  save.morphology.secondaryColor = '#0e1b40';
+  save.morphology.accentColor = '#3ef7ff';
+  save.morphology.pattern = 'biolum';
+  save.morphology.appearance = {
+    primaryColor: '#1a3673',
+    secondaryColor: '#0e1b40',
+    patternColor: '#3ef7ff',
+    pattern: 'biolum',
+  };
+  save.morphology.morphStyle = {
+    snoutStyle: 'predator',
+    snoutScale: 1.25,
+    tailFinStyle: 'shark',
+    autoLimbs: false,
+    showScales: true,
+  };
+  save.morphology.organs.push(
+    { id: 'arm_1', type: 'claw_arm', localX: 0.45, localY: 0.88, angle: 0.2, scale: 1.4 },
+    { id: 'leg_1', type: 'amphib_leg', localX: -0.34, localY: 0.9, angle: 0.4, scale: 1.3 }
+  );
+
+  const payload = buildStage2TransferPayload({
+    morphology: save.morphology,
+    progress: save.cellProgress,
+    liveDna: 900,
+    coopRoomCode: '55',
+    isHost: true,
+    playerName: 'Артур',
+  });
+
+  // Root compatibility colors
+  assert.equal(payload.primaryColor, '#1a3673');
+  assert.equal(payload.secondaryColor, '#0e1b40');
+  // Full structured appearance
+  assert.deepEqual(payload.appearance, {
+    primaryColor: '#1a3673',
+    secondaryColor: '#0e1b40',
+    patternColor: '#3ef7ff',
+    pattern: 'biolum',
+  });
+  // Full aquatic body & parts snapshot
+  assert.equal(payload.parts.morphStage, 'amphibian_snout');
+  assert.equal(payload.parts.lengthScale, 1.35);
+  assert.equal(payload.parts.widthScale, 1.12);
+  assert.equal(payload.parts.snoutStyle, 'predator');
+  assert.equal(payload.parts.snoutScale, 1.25);
+  assert.equal(payload.parts.tailFinStyle, 'shark');
+  assert.equal(payload.parts.counts.arms, 1);
+  assert.equal(payload.parts.counts.legs, 1);
+  assert.ok(payload.parts.organs.some((o) => o.type === 'claw_arm' && o.scale === 1.4));
+  assert.ok(payload.parts.organs.some((o) => o.type === 'amphib_leg' && o.scale === 1.3));
+
+  const url = buildStage2Url(payload, { origin: 'https://spore-fish.vercel.app' });
+  const decoded = decodeStage2Payload(url.split('#dna=')[1]);
+  assert.deepEqual(decoded.appearance, payload.appearance);
+  assert.deepEqual(decoded.parts, payload.parts);
+});

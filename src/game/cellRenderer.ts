@@ -1,3 +1,4 @@
+import { resolveCellAppearance } from '../core/appearance';
 import type { AttachedOrgan, CellMorphology, MorphStage } from '../core/types';
 import { computeFlagellumChain } from './flagellaPhysics';
 import type { BiteWound } from './survivalMechanics';
@@ -127,6 +128,9 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
   const allowAutoLimbs = customStyle?.autoLimbs !== false;
   const showScales = customStyle?.showScales !== false;
 
+  const appearance = resolveCellAppearance(morphology);
+  const { primaryColor, secondaryColor, patternColor, pattern } = appearance;
+
   const rx = radius * morphology.lengthScale * (isFishOrHigher ? 1.14 : 1);
   const ry = radius * morphology.widthScale * (isFishOrHigher ? 0.9 : 1);
 
@@ -158,7 +162,7 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
       }
       ctx.strokeStyle = isSelected
         ? 'rgba(255, 232, 132, 0.85)'
-        : hexToRgba(morphology.accentColor, 0.36);
+        : hexToRgba(patternColor, 0.36);
       ctx.lineWidth = Math.max(4, radius * 0.24 * organ.scale);
       ctx.stroke();
 
@@ -171,8 +175,8 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
           hitFlash > 0.2
             ? '#ffffff'
             : i % 2 === 0
-              ? morphology.primaryColor
-              : morphology.accentColor;
+              ? secondaryColor
+              : patternColor;
         ctx.lineWidth = Math.max(1.5, radius * 0.16 * organ.scale * (1 - t * 0.72));
         ctx.stroke();
       }
@@ -244,7 +248,7 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
       ctx.translate(-rx * 0.84, 0);
       ctx.rotate(tailWag);
       if (resolvedTailStyle === 'shark') {
-        // Sharp swept crescent shark tail fin
+        // Sharp swept crescent shark tail fin (secondary color + patternColor trim)
         ctx.beginPath();
         ctx.moveTo(rx * 0.14, -ry * 0.22);
         ctx.quadraticCurveTo(-rx * 0.34, -ry * 0.24, -rx * 0.88, -ry * 0.86);
@@ -252,9 +256,9 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
         ctx.quadraticCurveTo(-rx * 0.42, ry * 0.08, -rx * 0.72, ry * 0.64);
         ctx.quadraticCurveTo(-rx * 0.34, ry * 0.18, rx * 0.14, ry * 0.22);
         ctx.closePath();
-        ctx.fillStyle = hexToRgba(morphology.secondaryColor, 0.88);
+        ctx.fillStyle = hexToRgba(secondaryColor, 0.9);
         ctx.fill();
-        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.9);
+        ctx.strokeStyle = hexToRgba(patternColor, 0.9);
         ctx.lineWidth = Math.max(2, radius * 0.065);
         ctx.stroke();
       } else if (resolvedTailStyle === 'amphibian') {
@@ -264,16 +268,16 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
         ctx.quadraticCurveTo(-rx * 0.42, -ry * 0.42, -rx * 0.96, 0);
         ctx.quadraticCurveTo(-rx * 0.42, ry * 0.42, rx * 0.18, ry * 0.28);
         ctx.closePath();
-        ctx.fillStyle = hexToRgba(morphology.primaryColor, 0.84);
+        ctx.fillStyle = hexToRgba(secondaryColor, 0.86);
         ctx.fill();
-        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
+        ctx.strokeStyle = hexToRgba(patternColor, 0.85);
         ctx.lineWidth = Math.max(2, radius * 0.06);
         ctx.stroke();
         // Central tail spine
         ctx.beginPath();
         ctx.moveTo(rx * 0.1, 0);
         ctx.lineTo(-rx * 0.82, 0);
-        ctx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.6);
+        ctx.strokeStyle = hexToRgba(primaryColor, 0.72);
         ctx.lineWidth = Math.max(1.8, radius * 0.06);
         ctx.stroke();
       } else {
@@ -284,13 +288,13 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
         ctx.quadraticCurveTo(-rx * 0.48, 0, -rx * 0.72, ry * 0.68);
         ctx.quadraticCurveTo(-rx * 0.36, ry * 0.16, rx * 0.14, ry * 0.26);
         ctx.closePath();
-        ctx.fillStyle = hexToRgba(morphology.primaryColor, 0.78);
+        ctx.fillStyle = hexToRgba(secondaryColor, 0.84);
         ctx.fill();
-        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.85);
+        ctx.strokeStyle = hexToRgba(patternColor, 0.85);
         ctx.lineWidth = Math.max(2, radius * 0.065);
         ctx.stroke();
         // Tail fin rays
-        ctx.strokeStyle = hexToRgba(morphology.accentColor, 0.45);
+        ctx.strokeStyle = hexToRgba(patternColor, 0.55);
         ctx.lineWidth = Math.max(1.2, radius * 0.03);
         for (const ryMult of [-0.4, -0.18, 0, 0.18, 0.4]) {
           ctx.beginPath();
@@ -449,70 +453,115 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
     }
     targetCtx.closePath();
 
-    targetCtx.fillStyle = hitFlash > 0.25 ? '#ffeae6' : hexToRgba(morphology.secondaryColor, 0.92);
+    targetCtx.fillStyle = hitFlash > 0.25 ? '#ffeae6' : hexToRgba(primaryColor, 0.94);
     targetCtx.fill();
 
     targetCtx.save();
     targetCtx.clip();
 
     if (hitFlash <= 0.25) {
-      targetCtx.beginPath();
-      targetCtx.ellipse(-rx * 0.04, -ry * 0.04, rx * 0.86, ry * 0.84, 0, 0, Math.PI * 2);
-      targetCtx.fillStyle = hexToRgba(morphology.primaryColor, 0.85);
-      targetCtx.fill();
-
-      targetCtx.beginPath();
-      targetCtx.ellipse(-rx * 0.14, -ry * 0.14, rx * 0.56, ry * 0.52, 0, 0, Math.PI * 2);
-      targetCtx.fillStyle = hexToRgba(morphology.accentColor, 0.42);
-      targetCtx.fill();
-    }
-
-    // Pattern rendering
-    if (morphology.pattern === 'spots') {
-      targetCtx.fillStyle = hexToRgba(morphology.secondaryColor, 0.36);
-      const spotCoords = [
-        [-0.36, -0.22, 0.19],
-        [0.18, 0.28, 0.16],
-        [-0.1, 0.36, 0.13],
-        [0.34, -0.22, 0.14],
-        [-0.48, 0.12, 0.14],
-      ];
-      for (const [sx, sy, sr] of spotCoords) {
+      if (pattern === 'gradient') {
+        // Smooth head-to-tail / dorsal-to-ventral gradient between primaryColor & secondaryColor
+        const grad = targetCtx.createLinearGradient(-rx, -ry * 0.45, rx, ry * 0.55);
+        grad.addColorStop(0, secondaryColor);
+        grad.addColorStop(0.52, primaryColor);
+        grad.addColorStop(1, patternColor);
+        targetCtx.fillStyle = grad;
+        targetCtx.fillRect(-rx * 1.35, -ry * 1.35, rx * 2.7, ry * 2.7);
+      } else {
+        // Soft ventral / secondary belly band & inner cytoplasmic sheen
         targetCtx.beginPath();
-        targetCtx.arc(sx * rx, sy * ry, sr * radius, 0, Math.PI * 2);
+        targetCtx.ellipse(-rx * 0.02, ry * 0.32, rx * 0.82, ry * 0.52, 0, 0, Math.PI * 2);
+        targetCtx.fillStyle = hexToRgba(secondaryColor, 0.52);
+        targetCtx.fill();
+
+        targetCtx.beginPath();
+        targetCtx.ellipse(-rx * 0.12, -ry * 0.14, rx * 0.6, ry * 0.52, 0, 0, Math.PI * 2);
+        targetCtx.fillStyle = hexToRgba(primaryColor, 0.55);
         targetCtx.fill();
       }
-    } else if (morphology.pattern === 'stripes') {
-      targetCtx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.38);
-      targetCtx.lineWidth = Math.max(2.2, radius * 0.12);
-      targetCtx.lineCap = 'round';
-      for (let s = -1; s <= 1; s++) {
+
+      // Pattern rendering using dedicated patternColor (distinct from primary & secondary!)
+      if (pattern === 'spots') {
+        const spotCoords: ReadonlyArray<[number, number, number]> = [
+          [-0.44, -0.26, 0.21],
+          [-0.08, -0.34, 0.17],
+          [0.26, -0.24, 0.15],
+          [-0.24, 0.24, 0.18],
+          [0.18, 0.26, 0.16],
+          [0.44, 0.04, 0.12],
+          [-0.56, 0.12, 0.14],
+        ];
+        for (const [sx, sy, sr] of spotCoords) {
+          targetCtx.beginPath();
+          targetCtx.ellipse(sx * rx, sy * ry, sr * radius * 1.12, sr * radius * 0.88, sx * 0.6, 0, Math.PI * 2);
+          targetCtx.fillStyle = hexToRgba(patternColor, 0.66);
+          targetCtx.fill();
+          targetCtx.strokeStyle = hexToRgba(secondaryColor, 0.32);
+          targetCtx.lineWidth = Math.max(1, radius * 0.03);
+          targetCtx.stroke();
+        }
+      } else if (pattern === 'stripes') {
+        targetCtx.strokeStyle = hexToRgba(patternColor, 0.72);
+        targetCtx.lineWidth = Math.max(2.6, radius * 0.135);
+        targetCtx.lineCap = 'round';
+        for (const s of [-0.56, -0.2, 0.16, 0.48]) {
+          targetCtx.beginPath();
+          targetCtx.moveTo(s * rx, -ry * 0.82);
+          targetCtx.quadraticCurveTo(s * rx + rx * 0.16, 0, s * rx - rx * 0.04, ry * 0.82);
+          targetCtx.stroke();
+        }
+      } else if (pattern === 'gradient') {
+        // Subtle iridescent sheen arc along the dorsal flank
         targetCtx.beginPath();
-        targetCtx.moveTo(s * rx * 0.36, -ry * 0.68);
-        targetCtx.quadraticCurveTo(s * rx * 0.36 + rx * 0.12, 0, s * rx * 0.36, ry * 0.68);
+        targetCtx.ellipse(0, -ry * 0.18, rx * 0.72, ry * 0.26, -0.08, 0, Math.PI * 2);
+        targetCtx.fillStyle = hexToRgba(patternColor, 0.22);
+        targetCtx.fill();
+      } else if (pattern === 'biolum') {
+        const pulse = 0.58 + Math.sin(time * 4.5) * 0.28;
+        const glowDots: ReadonlyArray<[number, number, number]> = [
+          [-0.52, -0.24, 0.11],
+          [-0.24, -0.44, 0.1],
+          [0.12, -0.42, 0.095],
+          [0.44, -0.22, 0.085],
+          [-0.52, 0.24, 0.11],
+          [-0.24, 0.44, 0.1],
+          [0.12, 0.42, 0.095],
+          [0.44, 0.22, 0.085],
+          [-0.08, 0, 0.12],
+        ];
+        for (let i = 0; i < glowDots.length; i++) {
+          const [gx, gy, gr] = glowDots[i];
+          const dotPulse = Math.max(0.35, Math.min(1, pulse + Math.sin(time * 5.2 + i * 0.9) * 0.16));
+          // Outer soft neon halo
+          targetCtx.beginPath();
+          targetCtx.arc(gx * rx, gy * ry, gr * radius * 2.1, 0, Math.PI * 2);
+          targetCtx.fillStyle = hexToRgba(patternColor, dotPulse * 0.34);
+          targetCtx.fill();
+          // Bright luminous dot core
+          targetCtx.beginPath();
+          targetCtx.arc(gx * rx, gy * ry, gr * radius * 0.92, 0, Math.PI * 2);
+          targetCtx.fillStyle = hexToRgba(patternColor, Math.min(0.98, dotPulse + 0.18));
+          targetCtx.fill();
+          // Pinpoint specular center
+          targetCtx.beginPath();
+          targetCtx.arc(gx * rx, gy * ry, gr * radius * 0.42, 0, Math.PI * 2);
+          targetCtx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          targetCtx.fill();
+        }
+      } else if (pattern === 'marble') {
+        targetCtx.strokeStyle = hexToRgba(patternColor, 0.44);
+        targetCtx.lineWidth = Math.max(2, radius * 0.085);
+        targetCtx.lineCap = 'round';
+        targetCtx.beginPath();
+        targetCtx.moveTo(-rx * 0.65, -ry * 0.24);
+        targetCtx.bezierCurveTo(-rx * 0.15, -ry * 0.58, rx * 0.15, ry * 0.52, rx * 0.62, ry * 0.1);
+        targetCtx.stroke();
+        targetCtx.beginPath();
+        targetCtx.moveTo(-rx * 0.5, ry * 0.34);
+        targetCtx.bezierCurveTo(-rx * 0.08, ry * 0.08, rx * 0.22, -ry * 0.42, rx * 0.56, -ry * 0.16);
         targetCtx.stroke();
       }
-    } else if (morphology.pattern === 'biolum') {
-      const pulse = 0.35 + Math.sin(time * 4.5) * 0.2;
-      targetCtx.fillStyle = hexToRgba(morphology.accentColor, pulse);
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + 0.3;
-        targetCtx.beginPath();
-        targetCtx.arc(Math.cos(a) * rx * 0.52, Math.sin(a) * ry * 0.48, radius * 0.1, 0, Math.PI * 2);
-        targetCtx.fill();
-      }
-    } else if (morphology.pattern === 'marble') {
-      targetCtx.strokeStyle = hexToRgba(morphology.accentColor, 0.34);
-      targetCtx.lineWidth = Math.max(2, radius * 0.085);
-      targetCtx.lineCap = 'round';
-      targetCtx.beginPath();
-      targetCtx.moveTo(-rx * 0.65, -ry * 0.24);
-      targetCtx.bezierCurveTo(-rx * 0.15, -ry * 0.58, rx * 0.15, ry * 0.52, rx * 0.62, ry * 0.1);
-      targetCtx.stroke();
-      targetCtx.beginPath();
-      targetCtx.moveTo(-rx * 0.5, ry * 0.34);
-      targetCtx.bezierCurveTo(-rx * 0.08, ry * 0.08, rx * 0.22, -ry * 0.42, rx * 0.56, -ry * 0.16);
-      targetCtx.stroke();
     }
 
     if (isFishOrHigher && showScales) {
@@ -685,7 +734,10 @@ export function renderOrganicCell(ctx: CanvasRenderingContext2D, opts: CellRende
     }
     targetCtx.closePath();
     targetCtx.lineWidth = Math.max(2, radius * 0.085);
-    targetCtx.strokeStyle = hitFlash > 0.25 ? '#ffffff' : hexToRgba(morphology.accentColor, 0.82);
+    targetCtx.strokeStyle =
+      hitFlash > 0.25
+        ? '#ffffff'
+        : hexToRgba(pattern === 'biolum' ? patternColor : secondaryColor, 0.86);
     targetCtx.stroke();
     targetCtx.restore();
   };
@@ -1377,7 +1429,8 @@ function drawLocalOrgan(
     }
 
     case 'pectoral_fin': {
-      // Graceful veined fish pectoral fin sweeping rhythmically while swimming
+      // Graceful veined fish pectoral fin (secondaryColor fill + patternColor trim)
+      const app = resolveCellAppearance(morphology);
       const sweep = Math.sin(time * (6 + speedRatio * 5) + organ.localY * 2) * 0.32;
       ctx.save();
       ctx.rotate(sweep);
@@ -1386,13 +1439,13 @@ function drawLocalOrgan(
       ctx.quadraticCurveTo(s * 0.95, -s * 0.68, s * 1.65, -s * 0.12);
       ctx.quadraticCurveTo(s * 1.15, s * 0.52, -s * 0.1, s * 0.3);
       ctx.closePath();
-      ctx.fillStyle = hexToRgba(morphology.accentColor, 0.62);
+      ctx.fillStyle = hexToRgba(app.secondaryColor, 0.78);
       ctx.fill();
-      ctx.strokeStyle = morphology.accentColor;
+      ctx.strokeStyle = app.patternColor;
       ctx.lineWidth = Math.max(1.5, s * 0.11);
       ctx.stroke();
       // Fin rays
-      ctx.strokeStyle = hexToRgba(morphology.secondaryColor, 0.55);
+      ctx.strokeStyle = hexToRgba(app.patternColor, 0.62);
       ctx.lineWidth = Math.max(1, s * 0.07);
       for (const fy of [-0.25, 0, 0.22]) {
         ctx.beginPath();
@@ -1406,6 +1459,7 @@ function drawLocalOrgan(
 
     case 'claw_arm': {
       // Two-jointed muscular clawed forelimb that slashes on biteAnim!
+      const app = resolveCellAppearance(morphology);
       const swing = Math.sin(time * (5.2 + speedRatio * 4.5) + organ.localY * 2) * 0.22 - biteAnim * 0.42;
       ctx.save();
       ctx.rotate(swing);
@@ -1415,10 +1469,10 @@ function drawLocalOrgan(
       ctx.moveTo(-s * 0.1, 0);
       ctx.lineTo(s * 0.72, -s * 0.24);
       ctx.lineTo(s * 1.5, s * 0.08);
-      ctx.strokeStyle = morphology.secondaryColor;
+      ctx.strokeStyle = app.primaryColor;
       ctx.lineWidth = Math.max(4.5, s * 0.56);
       ctx.stroke();
-      ctx.strokeStyle = morphology.primaryColor;
+      ctx.strokeStyle = app.secondaryColor;
       ctx.lineWidth = Math.max(2.6, s * 0.34);
       ctx.stroke();
 
@@ -1437,6 +1491,7 @@ function drawLocalOrgan(
 
     case 'grab_hand': {
       // Dexterous proto-hand with 4 fanned webbed fingers
+      const app = resolveCellAppearance(morphology);
       const reach = Math.sin(time * (4.8 + speedRatio * 4) + organ.localY * 2.5) * 0.2;
       ctx.save();
       ctx.rotate(reach);
@@ -1445,19 +1500,19 @@ function drawLocalOrgan(
       ctx.moveTo(-s * 0.1, 0);
       ctx.lineTo(s * 0.72, -s * 0.12);
       ctx.lineTo(s * 1.38, 0);
-      ctx.strokeStyle = morphology.secondaryColor;
+      ctx.strokeStyle = app.primaryColor;
       ctx.lineWidth = Math.max(3.8, s * 0.44);
       ctx.stroke();
-      ctx.strokeStyle = morphology.primaryColor;
+      ctx.strokeStyle = app.secondaryColor;
       ctx.lineWidth = Math.max(2.2, s * 0.28);
       ctx.stroke();
 
       // Palm + 4 dexterous fingers
       ctx.beginPath();
       ctx.arc(s * 1.42, 0, s * 0.26, 0, Math.PI * 2);
-      ctx.fillStyle = morphology.primaryColor;
+      ctx.fillStyle = app.secondaryColor;
       ctx.fill();
-      ctx.strokeStyle = morphology.accentColor;
+      ctx.strokeStyle = app.patternColor;
       ctx.lineWidth = Math.max(1.4, s * 0.11);
       for (const f of [-0.52, -0.18, 0.18, 0.52]) {
         ctx.beginPath();
@@ -1471,6 +1526,7 @@ function drawLocalOrgan(
 
     case 'webbed_leg': {
       // Powerful amphibious swimming hind leg with webbed flipper foot!
+      const app = resolveCellAppearance(morphology);
       const kick = Math.sin(time * (6.2 + speedRatio * 5.2) + organ.localY * 3) * 0.34;
       ctx.save();
       ctx.rotate(kick);
@@ -1479,10 +1535,10 @@ function drawLocalOrgan(
       ctx.moveTo(-s * 0.15, 0);
       ctx.lineTo(s * 0.68, s * 0.32);
       ctx.lineTo(s * 1.38, 0);
-      ctx.strokeStyle = morphology.secondaryColor;
+      ctx.strokeStyle = app.primaryColor;
       ctx.lineWidth = Math.max(4.6, s * 0.54);
       ctx.stroke();
-      ctx.strokeStyle = morphology.primaryColor;
+      ctx.strokeStyle = app.secondaryColor;
       ctx.lineWidth = Math.max(2.8, s * 0.34);
       ctx.stroke();
 
@@ -1492,9 +1548,9 @@ function drawLocalOrgan(
       ctx.lineTo(s * 2.1, -s * 0.52);
       ctx.quadraticCurveTo(s * 2.24, 0, s * 2.1, s * 0.52);
       ctx.closePath();
-      ctx.fillStyle = hexToRgba(morphology.accentColor, 0.72);
+      ctx.fillStyle = hexToRgba(app.secondaryColor, 0.78);
       ctx.fill();
-      ctx.strokeStyle = morphology.accentColor;
+      ctx.strokeStyle = app.patternColor;
       ctx.lineWidth = Math.max(1.3, s * 0.1);
       ctx.stroke();
       ctx.restore();
@@ -1503,6 +1559,7 @@ function drawLocalOrgan(
 
     case 'amphib_leg': {
       // Heavy sturdy land-ready jointed amphibian leg with armored knee & 3 walking toes
+      const app = resolveCellAppearance(morphology);
       const stride = Math.sin(time * (5.0 + speedRatio * 4.2) + organ.localY * 2.8) * 0.26;
       ctx.save();
       ctx.rotate(stride);
@@ -1512,10 +1569,10 @@ function drawLocalOrgan(
       ctx.moveTo(-s * 0.15, 0);
       ctx.lineTo(s * 0.72, -s * 0.3);
       ctx.lineTo(s * 1.48, s * 0.14);
-      ctx.strokeStyle = morphology.secondaryColor;
+      ctx.strokeStyle = app.primaryColor;
       ctx.lineWidth = Math.max(5.5, s * 0.66);
       ctx.stroke();
-      ctx.strokeStyle = morphology.primaryColor;
+      ctx.strokeStyle = app.secondaryColor;
       ctx.lineWidth = Math.max(3.4, s * 0.44);
       ctx.stroke();
 
@@ -1526,7 +1583,7 @@ function drawLocalOrgan(
       ctx.fill();
 
       // Broad padded foot with 3 sturdy toes
-      ctx.fillStyle = morphology.accentColor;
+      ctx.fillStyle = app.patternColor;
       for (const t of [-0.36, 0, 0.36]) {
         ctx.beginPath();
         ctx.ellipse(s * 1.78, s * (0.16 + t * 0.75), s * 0.26, s * 0.13, t * 0.4, 0, Math.PI * 2);

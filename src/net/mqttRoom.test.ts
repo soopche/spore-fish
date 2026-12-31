@@ -7,12 +7,14 @@ import {
   MQTT_TOPIC_PREFIX,
   PRIMARY_CONNECT_TIMEOUT_MS,
   STATE_PUBLISH_MIN_INTERVAL_MS,
+  buildEcoPresencePayload,
   buildMorphologyFromPeerState,
   compactOrgansToParts,
   electAuthoritativeHostId,
   extrapolatePosition,
   generateRoomCode,
   getBrokerLabel,
+  getEcoPresenceTopic,
   getRoomTopics,
   lerpAngle,
   lerpNumber,
@@ -238,4 +240,54 @@ test('stage2_go event carries room code and host name over the room events topic
   assert.equal(goEvent.type, 'stage2_go');
   assert.equal(goEvent.room, '30');
   assert.equal(goEvent.byName, 'Артур');
+});
+
+test('MQTT peer state and evolve events preserve full 3-color + pattern appearance', () => {
+  const peerWithAppearance: MqttPlayerState = {
+    playerId: 'peer_neon',
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    angle: 0,
+    size: 28,
+    dna: 120,
+    hp: 100,
+    maxHp: 100,
+    color: '#1a3673',
+    diet: 'carnivore',
+    name: 'Неончик',
+    alive: true,
+    inEditor: false,
+    sizeTier: 6,
+    biteAnim: 0,
+    isDashing: false,
+    appearance: {
+      primaryColor: '#1a3673',
+      secondaryColor: '#ff9a3c',
+      patternColor: '#3ef7ff',
+      pattern: 'gradient',
+    },
+    parts: [],
+    updatedAt: Date.now(),
+  };
+
+  const rebuilt = buildMorphologyFromPeerState(peerWithAppearance);
+  assert.equal(rebuilt.primaryColor, '#1a3673');
+  assert.equal(rebuilt.secondaryColor, '#ff9a3c');
+  assert.equal(rebuilt.accentColor, '#3ef7ff');
+  assert.equal(rebuilt.pattern, 'gradient');
+  assert.deepEqual(rebuilt.appearance, peerWithAppearance.appearance);
+});
+
+test('ecosystem cross-site presence beacon uses artur-spore-eco-v1 topic and exact Stage 1 payload format', () => {
+  assert.equal(getEcoPresenceTopic('42'), 'artur-spore-eco-v1/room/42/presence');
+  const payload = buildEcoPresencePayload('p_cell_7', 'Артур', 1735647000000);
+  assert.deepEqual(payload, {
+    peerId: 'p_cell_7',
+    playerName: 'Артур',
+    site: 'cell',
+    location: 'Этап 1 · Клетка / Рыба',
+    ts: 1735647000000,
+  });
 });

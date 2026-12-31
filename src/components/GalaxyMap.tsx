@@ -287,10 +287,11 @@ export const GalaxyMap: React.FC<GalaxyMapProps> = ({
               <div className="mt-3 flex flex-col gap-2">
                 <a
                   href={stage2Url}
-                  target="_blank"
-                  rel="noopener noreferrer"
                   data-testid="galaxy-stage2-link"
-                  onClick={(e) => onLaunchStage2(e.currentTarget)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onLaunchStage2(e.currentTarget);
+                  }}
                   className="w-full flex items-center justify-center gap-1.5 rounded-md bg-[#e8b948] px-3 py-2 text-xs font-bold text-[#07151f] hover:bg-[#f5cb6e] transition-colors cursor-pointer"
                 >
                   <Sparkles className="h-3.5 w-3.5" />

@@ -747,11 +747,10 @@ export const CellHud: React.FC<CellHudProps> = ({
                       <>
                         <a
                           href={stage2Url}
-                          target="_blank"
-                          rel="noopener noreferrer"
                           tabIndex={-1}
                           data-testid="hud-stage2-link"
                           onClick={(e) => {
+                            e.preventDefault();
                             e.currentTarget.blur();
                             onLaunchStage2(e.currentTarget);
                           }}

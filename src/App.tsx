@@ -208,6 +208,7 @@ export default function App() {
   const simRef = useRef<CellSimulation | null>(null);
   const mqttRoomRef = useRef<MqttRoomHandle | null>(null);
   const connectTokenRef = useRef(0);
+  const stage2RedirectTimerRef = useRef<number | null>(null);
   const saveRef = useRef(save);
   const screenRef = useRef(screen);
   const coopProfileRef = useRef(coopProfile);
@@ -690,6 +691,10 @@ export default function App() {
 
     return () => {
       connectTokenRef.current += 1;
+      if (stage2RedirectTimerRef.current !== null) {
+        window.clearTimeout(stage2RedirectTimerRef.current);
+        stage2RedirectTimerRef.current = null;
+      }
       if (mqttRoomRef.current) {
         mqttRoomRef.current.disconnect();
         mqttRoomRef.current = null;
@@ -916,8 +921,23 @@ export default function App() {
       )
     : '';
 
+  const scheduleStage2SameTabRedirect = useCallback((freshUrl: string) => {
+    if (stage2RedirectTimerRef.current !== null) {
+      window.clearTimeout(stage2RedirectTimerRef.current);
+    }
+    stage2RedirectTimerRef.current = window.setTimeout(() => {
+      stage2RedirectTimerRef.current = null;
+      if (mqttRoomRef.current) {
+        mqttRoomRef.current.disconnect();
+        mqttRoomRef.current = null;
+      }
+      window.location.href = freshUrl;
+    }, 120);
+  }, []);
+
   const handleLaunchStage2 = useCallback(
     (anchorEl: HTMLAnchorElement) => {
+      if (stage2RedirectTimerRef.current !== null) return;
       const payload = buildCurrentStage2Payload();
       const freshUrl = buildStage2Url(payload);
       anchorEl.href = freshUrl;
@@ -953,12 +973,14 @@ export default function App() {
           : `Переход на Этап 2: ДНК «${payload.speciesName}» передан в ссылку!`,
         3.2
       );
+      scheduleStage2SameTabRedirect(freshUrl);
     },
-    [buildCurrentStage2Payload]
+    [buildCurrentStage2Payload, scheduleStage2SameTabRedirect]
   );
 
   const handleLaunchPartnerStage2 = useCallback(
     (anchorEl: HTMLAnchorElement, invite: Stage2GoInvite) => {
+      if (stage2RedirectTimerRef.current !== null) return;
       const payload = buildCurrentStage2Payload({ room: invite.room, isHost: false });
       const freshUrl = buildStage2Url(payload);
       anchorEl.href = freshUrl;
@@ -982,8 +1004,9 @@ export default function App() {
         `Переход в 3D к ${invite.byName} (комната #${invite.room})!`,
         3.2
       );
+      scheduleStage2SameTabRedirect(freshUrl);
     },
-    [buildCurrentStage2Payload]
+    [buildCurrentStage2Payload, scheduleStage2SameTabRedirect]
   );
 
   const handleCopyStage2Dna = useCallback(async (): Promise<boolean> => {
@@ -1502,10 +1525,11 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <a
               href={partnerStage2GoUrl}
-              target="_blank"
-              rel="noopener noreferrer"
               data-testid="coop-stage2-go-link"
-              onClick={(e) => handleLaunchPartnerStage2(e.currentTarget, stage2GoInvite)}
+              onClick={(e) => {
+                e.preventDefault();
+                handleLaunchPartnerStage2(e.currentTarget, stage2GoInvite);
+              }}
               className="flex-1 min-w-[200px] rounded-lg bg-[#e8b948] px-3.5 py-2 text-center text-xs sm:text-sm font-bold text-[#05161f] hover:bg-[#f5cb6e] transition-colors cursor-pointer"
             >
               {stage2GoInvite.byName} вышел на сушу! Перейти в 3D (комната #{stage2GoInvite.room})
